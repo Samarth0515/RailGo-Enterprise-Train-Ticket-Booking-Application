@@ -32,3 +32,5 @@ app:
     demo: false
   payment:
     mode: mock
+  scheduler:
+    enabled: false

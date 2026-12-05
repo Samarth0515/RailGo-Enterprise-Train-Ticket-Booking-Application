@@ -13,18 +13,30 @@ export const SearchWidget = ({
 }) => {
   const navigate = useNavigate();
 
-  // Get tomorrow's date by default
-  const getTomorrow = () => {
+  const formatIstDate = (d) =>
+    new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(d);
+
+  const getOffsetIstDate = (days) => {
     const d = new Date();
-    d.setDate(d.getDate() + 1);
-    return d.toISOString().split('T')[0];
+    d.setDate(d.getDate() + days);
+    return formatIstDate(d);
   };
+
+  const minDateIst = formatIstDate(new Date());
+  const maxDateIst = getOffsetIstDate(60);
 
   const [fromCode, setFromCode] = useState(initialFrom);
   const [toCode, setToCode] = useState(initialTo);
-  const [date, setDate] = useState(initialDate || getTomorrow());
+  const [date, setDate] = useState(initialDate || getOffsetIstDate(1));
   const [coachClass, setCoachClass] = useState(initialClass);
   const [passengersCount, setPassengersCount] = useState(1);
+
+  useEffect(() => {
+    setFromCode(initialFrom);
+    setToCode(initialTo);
+    if (initialDate) setDate(initialDate);
+    setCoachClass(initialClass || '');
+  }, [initialFrom, initialTo, initialDate, initialClass]);
 
   const [stations, setStations] = useState([]);
   const [fromSearch, setFromSearch] = useState('');
@@ -244,7 +256,8 @@ export const SearchWidget = ({
               <input
                 type="date"
                 value={date}
-                min={new Date().toISOString().split('T')[0]}
+                min={minDateIst}
+                max={maxDateIst}
                 onChange={(e) => setDate(e.target.value)}
                 required
                 className="w-full bg-transparent text-sm font-bold text-slate-900 focus:outline-none cursor-pointer"

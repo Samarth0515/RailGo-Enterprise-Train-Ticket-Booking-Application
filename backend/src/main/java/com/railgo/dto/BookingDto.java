@@ -9,6 +9,7 @@ import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
 import lombok.*;
 
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -86,6 +87,13 @@ public class BookingDto {
         private String arrivalTime;
 
         private LocalDate journeyDate;
+        private LocalDate originServiceDate;
+        private LocalDate boardingDate;
+        private LocalDate arrivalDate;
+        private Integer fromStopNumber;
+        private Integer toStopNumber;
+        private Instant departureInstant;
+        private Instant arrivalInstant;
         private LocalDateTime bookingDate;
         private BookingStatus status;
 

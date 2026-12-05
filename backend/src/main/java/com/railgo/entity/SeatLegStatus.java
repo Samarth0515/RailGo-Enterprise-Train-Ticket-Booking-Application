@@ -1,7 +1,7 @@
 package com.railgo.entity;
 
-public enum SeatInventoryStatus {
+public enum SeatLegStatus {
     AVAILABLE,
-    LOCKED,
+    HELD,
     BOOKED
 }

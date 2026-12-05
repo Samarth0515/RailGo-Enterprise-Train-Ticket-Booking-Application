@@ -39,7 +39,8 @@ export const CoachSeatMap = ({
   };
 
   const renderSeat = (seat) => {
-    const isOccupied = seat.status === 'BOOKED' || (seat.status === 'LOCKED');
+    const isOccupied = seat.status === 'BOOKED' || seat.status === 'HELD' || seat.status === 'LOCKED';
+    const isHeldByMe = seat.status === 'HELD_BY_ME';
     const selected = isSeatSelected(seat.seatId);
 
     return (
@@ -58,10 +59,14 @@ export const CoachSeatMap = ({
             ? 'bg-blue-600 text-white shadow-md ring-2 ring-blue-600 ring-offset-1 scale-105'
             : isOccupied
             ? 'bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200/80'
+            : isHeldByMe
+            ? 'bg-amber-50 hover:bg-blue-50 text-amber-800 border border-amber-300 hover:border-blue-400 active:scale-95 shadow-2xs'
             : 'bg-white hover:bg-blue-50 text-slate-800 border border-slate-200 hover:border-blue-400 active:scale-95 shadow-2xs'
         }`}
         style={{ minWidth: '46px', minHeight: '46px' }}
-        title={`Seat ${seat.seatNumber} • ${seat.seatType} • ${isOccupied ? 'Occupied' : 'Available'}`}
+        title={`Seat ${seat.seatNumber} • ${seat.seatType} • ${
+          seat.status === 'BOOKED' ? 'Booked' : seat.status === 'HELD' ? 'Held by another user' : isHeldByMe ? 'Held by you' : 'Available'
+        }`}
       >
         <span className="leading-none text-xs">{seat.seatNumber}</span>
         <span className={`text-[9px] font-semibold mt-0.5 ${selected ? 'text-blue-100' : 'text-slate-400'}`}>

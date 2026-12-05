@@ -58,7 +58,7 @@ class PassengerIsolationSecurityTest {
     @Autowired private CoachRepository coachRepository;
     @Autowired private SeatRepository seatRepository;
     @Autowired private TrainScheduleRepository trainScheduleRepository;
-    @Autowired private SeatInventoryRepository seatInventoryRepository;
+    @Autowired private SeatLegInventoryRepository seatLegInventoryRepository;
     @Autowired private BookingRepository bookingRepository;
     @Autowired private PaymentRepository paymentRepository;
     @Autowired private NotificationRepository notificationRepository;
@@ -76,8 +76,8 @@ class PassengerIsolationSecurityTest {
         refreshSessionRepository.deleteAll();
         notificationRepository.deleteAll();
         paymentRepository.deleteAll();
+        seatLegInventoryRepository.deleteAll();
         bookingRepository.deleteAll();
-        seatInventoryRepository.deleteAll();
         trainScheduleRepository.deleteAll();
         seatRepository.deleteAll();
         coachRepository.deleteAll();
@@ -118,10 +118,10 @@ class PassengerIsolationSecurityTest {
         schedule = trainScheduleRepository.save(TrainSchedule.builder()
                 .train(train).journeyDate(LocalDate.now().plusDays(2)).status(TrainStatus.ACTIVE).build());
 
-        seatInventoryRepository.save(SeatInventory.builder()
-                .trainSchedule(schedule).seat(seat1).status(SeatInventoryStatus.AVAILABLE).build());
-        seatInventoryRepository.save(SeatInventory.builder()
-                .trainSchedule(schedule).seat(seat2).status(SeatInventoryStatus.AVAILABLE).build());
+        seatLegInventoryRepository.save(SeatLegInventory.builder()
+                .trainSchedule(schedule).seat(seat1).legIndex(1).fromStopNumber(1).toStopNumber(2).status(SeatLegStatus.AVAILABLE).build());
+        seatLegInventoryRepository.save(SeatLegInventory.builder()
+                .trainSchedule(schedule).seat(seat2).legIndex(1).fromStopNumber(1).toStopNumber(2).status(SeatLegStatus.AVAILABLE).build());
     }
 
     private record AuthSession(String accessToken, Cookie refreshCookie, Cookie csrfCookie, Long userId) {}
@@ -245,7 +245,8 @@ class PassengerIsolationSecurityTest {
 
         mockMvc.perform(get("/api/trains/schedule/" + schedule.getId() + "/seats"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.coaches[0].seats[1].lockedByUserId").value(nullValue()));
+                .andExpect(jsonPath("$.coaches[0].seats[1].status").value("HELD"))
+                .andExpect(jsonPath("$.coaches[0].seats[1].lockedByUserId").doesNotExist());
     }
 
     @Test

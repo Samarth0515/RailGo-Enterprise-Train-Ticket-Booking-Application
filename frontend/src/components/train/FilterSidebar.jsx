@@ -20,6 +20,8 @@ export const FilterSidebar = ({
     { id: 'EXPRESS', label: 'Express' },
     { id: 'RAJDHANI', label: 'Rajdhani / Tejas' },
     { id: 'VANDE_BHARAT', label: 'Vande Bharat' },
+    { id: 'INTERCITY', label: 'Intercity' },
+    { id: 'PASSENGER', label: 'Passenger' },
   ];
 
   const classes = [

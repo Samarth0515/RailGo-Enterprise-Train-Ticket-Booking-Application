@@ -2,6 +2,8 @@ package com.railgo.config;
 
 import com.railgo.entity.*;
 import com.railgo.repository.*;
+import com.railgo.service.RailwayTimeSupport;
+import com.railgo.service.ScheduleInventoryService;
 import com.railgo.service.SeatLayoutHelper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -11,7 +13,8 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Profile;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDate;
@@ -33,12 +36,15 @@ public class DataInitializer implements CommandLineRunner {
     private final CoachRepository coachRepository;
     private final SeatRepository seatRepository;
     private final TrainScheduleRepository trainScheduleRepository;
-    private final SeatInventoryRepository seatInventoryRepository;
+    private final SeatLegInventoryRepository seatLegInventoryRepository;
+    private final ScheduleInventoryService scheduleInventoryService;
+    private final RailwayTimeSupport railwayTimeSupport;
     private final BookingRepository bookingRepository;
     private final PassengerRepository passengerRepository;
     private final PaymentRepository paymentRepository;
     private final NotificationRepository notificationRepository;
     private final PasswordEncoder passwordEncoder;
+    private final PlatformTransactionManager transactionManager;
 
     @Value("${app.seed.admin-email:}")
     private String adminEmail;
@@ -53,7 +59,6 @@ public class DataInitializer implements CommandLineRunner {
     private String userPassword;
 
     @Override
-    @Transactional
     public void run(String... args) {
         log.info("Opt-in dev seeding active (idempotent per entity)...");
 
@@ -162,111 +167,112 @@ public class DataInitializer implements CommandLineRunner {
                 )
         );
 
-        // 4. Seed Schedules and Seat Inventories idempotently for today + 14 days
-        LocalDate today = LocalDate.now();
+        // 4. Seed Schedules and Canonical Per-Leg Seat Inventories idempotently for today + 14 days
+        LocalDate today = railwayTimeSupport.today();
         List<Train> allTrains = List.of(deccan, deccanQueen, pragati, rajdhani, vandeBharat);
         TrainSchedule sampleDeccanSchedule = null;
 
         for (Train train : allTrains) {
-            List<Coach> coaches = coachRepository.findByTrainOrderByCoachNumberAsc(train);
             for (int day = 0; day <= 14; day++) {
                 LocalDate journeyDate = today.plusDays(day);
-                TrainSchedule schedule = trainScheduleRepository.findByTrainAndJourneyDate(train, journeyDate)
-                        .orElseGet(() -> trainScheduleRepository.save(TrainSchedule.builder()
-                                .train(train)
-                                .journeyDate(journeyDate)
-                                .status(TrainStatus.ACTIVE)
-                                .build()));
-
+                TrainSchedule schedule = scheduleInventoryService.ensureScheduleWithCompleteInventory(train, journeyDate);
                 if (train.equals(deccan) && day == 6) {
                     sampleDeccanSchedule = schedule;
-                }
-
-                if (seatInventoryRepository.findByTrainSchedule(schedule).isEmpty()) {
-                    List<SeatInventory> inventories = new ArrayList<>();
-                    for (Coach coach : coaches) {
-                        List<Seat> seats = seatRepository.findByCoachOrderBySeatNumberAsc(coach);
-                        for (Seat seat : seats) {
-                            inventories.add(SeatInventory.builder()
-                                    .trainSchedule(schedule)
-                                    .seat(seat)
-                                    .status(SeatInventoryStatus.AVAILABLE)
-                                    .build());
-                        }
-                    }
-                    seatInventoryRepository.saveAll(inventories);
                 }
             }
         }
 
         // 5. Seed a Sample Booking only if demoUser exists and sample PNR is not present
-        if (demoUser != null && sampleDeccanSchedule != null && bookingRepository.findByPnr("4527819234").isEmpty()) {
-            Booking sampleBooking = Booking.builder()
-                    .pnr("4527819234")
-                    .user(demoUser)
-                    .trainSchedule(sampleDeccanSchedule)
-                    .fromStation(csmt)
-                    .toStation(pune)
-                    .coachType(CoachType.THREE_TIER_AC)
-                    .journeyDate(sampleDeccanSchedule.getJourneyDate())
-                    .bookingDate(LocalDateTime.now().minusDays(1))
-                    .status(BookingStatus.CONFIRMED)
-                    .baseFare(1500.0)
-                    .reservationFee(40.0)
-                    .gst(75.0)
-                    .totalAmount(1615.0)
-                    .build();
-            bookingRepository.save(sampleBooking);
+        final TrainSchedule finalSampleDeccanSchedule = sampleDeccanSchedule;
+        if (demoUser != null && finalSampleDeccanSchedule != null && bookingRepository.findByPnr("4527819234").isEmpty()) {
+            new TransactionTemplate(transactionManager).executeWithoutResult(txStatus -> {
+                if (bookingRepository.findByPnr("4527819234").isPresent()) {
+                    return;
+                }
+                List<TrainStop> deccanStops = trainStopRepository.findByTrainOrderByStopNumberAsc(deccan);
+                int deccanFromSeq = deccanStops.isEmpty() ? 1 : deccanStops.get(0).getStopNumber();
+                int deccanToSeq = deccanStops.isEmpty() ? 2 : deccanStops.get(deccanStops.size() - 1).getStopNumber();
 
-            Passenger p1 = Passenger.builder()
-                    .booking(sampleBooking)
-                    .name("Demo Passenger One")
-                    .age(24)
-                    .gender("MALE")
-                    .seatPreference("WINDOW")
-                    .allocatedCoach("B2")
-                    .allocatedSeatNumber(41)
-                    .allocatedSeatType(SeatType.LOWER)
-                    .build();
+                Booking sampleBooking = Booking.builder()
+                        .pnr("4527819234")
+                        .user(demoUser)
+                        .trainSchedule(finalSampleDeccanSchedule)
+                        .fromStation(csmt)
+                        .toStation(pune)
+                        .coachType(CoachType.THREE_TIER_AC)
+                        .journeyDate(finalSampleDeccanSchedule.getJourneyDate())
+                        .boardingDate(finalSampleDeccanSchedule.getJourneyDate())
+                        .arrivalDate(finalSampleDeccanSchedule.getJourneyDate())
+                        .fromStopNumber(deccanFromSeq)
+                        .toStopNumber(deccanToSeq)
+                        .bookingDate(railwayTimeSupport.nowDateTime().minusDays(1))
+                        .status(BookingStatus.CONFIRMED)
+                        .baseFare(1500.0)
+                        .reservationFee(40.0)
+                        .gst(75.0)
+                        .totalAmount(1615.0)
+                        .snapshotTrainNumber(deccan.getTrainNumber())
+                        .snapshotTrainName(deccan.getTrainName())
+                        .snapshotFromStationCode(csmt.getCode())
+                        .snapshotFromStationName(csmt.getName())
+                        .snapshotToStationCode(pune.getCode())
+                        .snapshotToStationName(pune.getName())
+                        .snapshotDepartureTime("07:00")
+                        .snapshotArrivalTime("10:30")
+                        .snapshotRouteVersion(deccan.getRouteVersion())
+                        .build();
+                Booking savedSampleBooking = bookingRepository.save(sampleBooking);
 
-            Passenger p2 = Passenger.builder()
-                    .booking(sampleBooking)
-                    .name("Demo Passenger Two")
-                    .age(22)
-                    .gender("FEMALE")
-                    .seatPreference("AISLE")
-                    .allocatedCoach("B2")
-                    .allocatedSeatNumber(42)
-                    .allocatedSeatType(SeatType.MIDDLE)
-                    .build();
+                Passenger p1 = Passenger.builder()
+                        .booking(savedSampleBooking)
+                        .name("Demo Passenger One")
+                        .age(24)
+                        .gender("MALE")
+                        .seatPreference("WINDOW")
+                        .allocatedCoach("B2")
+                        .allocatedSeatNumber(41)
+                        .allocatedSeatType(SeatType.LOWER)
+                        .build();
 
-            passengerRepository.saveAll(List.of(p1, p2));
+                Passenger p2 = Passenger.builder()
+                        .booking(savedSampleBooking)
+                        .name("Demo Passenger Two")
+                        .age(22)
+                        .gender("FEMALE")
+                        .seatPreference("AISLE")
+                        .allocatedCoach("B2")
+                        .allocatedSeatNumber(42)
+                        .allocatedSeatType(SeatType.MIDDLE)
+                        .build();
 
-            Coach b2 = coachRepository.findByTrainAndCoachNumber(deccan, "B2").orElse(null);
-            if (b2 != null) {
-                markSeatBooked(sampleDeccanSchedule, b2, 41);
-                markSeatBooked(sampleDeccanSchedule, b2, 42);
-            }
+                passengerRepository.saveAll(List.of(p1, p2));
 
-            Payment payment = Payment.builder()
-                    .booking(sampleBooking)
-                    .transactionId("TXN9842109842")
-                    .amount(1615.0)
-                    .paymentMethod(PaymentMethod.UPI)
-                    .status(PaymentStatus.SUCCESS)
-                    .paymentReference("SYNTH-SEED-09842")
-                    .createdAt(LocalDateTime.now().minusDays(1))
-                    .build();
-            paymentRepository.save(payment);
+                Coach b2 = coachRepository.findByTrainAndCoachNumber(deccan, "B2").orElse(null);
+                if (b2 != null) {
+                    markSeatBookedForSegment(finalSampleDeccanSchedule, b2, 41, deccanFromSeq, deccanToSeq, savedSampleBooking);
+                    markSeatBookedForSegment(finalSampleDeccanSchedule, b2, 42, deccanFromSeq, deccanToSeq, savedSampleBooking);
+                }
 
-            Notification notification = Notification.builder()
-                    .user(demoUser)
-                    .title("Ticket Confirmed: PNR 4527819234")
-                    .message("Your booking for Deccan Express (12123) from CSMT to PUNE is confirmed for " + sampleDeccanSchedule.getJourneyDate())
-                    .type(NotificationType.BOOKING_CONFIRMED)
-                    .isRead(false)
-                    .build();
-            notificationRepository.save(notification);
+                Payment payment = Payment.builder()
+                        .booking(savedSampleBooking)
+                        .transactionId("TXN9842109842")
+                        .amount(1615.0)
+                        .paymentMethod(PaymentMethod.UPI)
+                        .status(PaymentStatus.SUCCESS)
+                        .paymentReference("SYNTH-SEED-09842")
+                        .createdAt(railwayTimeSupport.nowDateTime().minusDays(1))
+                        .build();
+                paymentRepository.save(payment);
+
+                Notification notification = Notification.builder()
+                        .user(demoUser)
+                        .title("Ticket Confirmed: PNR 4527819234")
+                        .message("Your booking for Deccan Express (12123) from CSMT to PUNE is confirmed for " + finalSampleDeccanSchedule.getJourneyDate())
+                        .type(NotificationType.BOOKING_CONFIRMED)
+                        .isRead(false)
+                        .build();
+                notificationRepository.save(notification);
+            });
         }
 
         log.info("Opt-in dev seeding completed.");
@@ -313,12 +319,24 @@ public class DataInitializer implements CommandLineRunner {
                         .build()));
     }
 
-    private void markSeatBooked(TrainSchedule schedule, Coach coach, int seatNumber) {
-        seatRepository.findByCoachAndSeatNumber(coach, seatNumber).ifPresent(seat ->
-                seatInventoryRepository.findByTrainScheduleAndSeat(schedule, seat).ifPresent(si -> {
-                    si.setStatus(SeatInventoryStatus.BOOKED);
-                    seatInventoryRepository.save(si);
-                }));
+    private void markSeatBookedForSegment(
+            TrainSchedule schedule,
+            Coach coach,
+            int seatNumber,
+            int fromSeq,
+            int toSeq,
+            Booking booking) {
+        seatRepository.findByCoachAndSeatNumber(coach, seatNumber).ifPresent(seat -> {
+            List<SeatLegInventory> legs = seatLegInventoryRepository.findWithLockByScheduleAndSeatAndLegRange(
+                    schedule, seat, fromSeq, toSeq);
+            for (SeatLegInventory leg : legs) {
+                leg.setStatus(SeatLegStatus.BOOKED);
+                leg.setBooking(booking);
+                leg.setLockedUntil(null);
+                leg.setLockedByUserId(null);
+            }
+            seatLegInventoryRepository.saveAll(legs);
+        });
     }
 
     private Station getOrCreateStation(String code, String name, String city, String state) {

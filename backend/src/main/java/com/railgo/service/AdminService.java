@@ -20,8 +20,9 @@ public class AdminService {
     private final UserRepository userRepository;
     private final TrainRepository trainRepository;
     private final BookingRepository bookingRepository;
-    private final SeatInventoryRepository seatInventoryRepository;
+    private final SeatLegInventoryRepository seatLegInventoryRepository;
     private final TrainScheduleRepository trainScheduleRepository;
+    private final RailwayTimeSupport railwayTimeSupport;
 
     private static final DateTimeFormatter TREND_DATE_FORMAT = DateTimeFormatter.ofPattern("dd MMM");
 
@@ -31,8 +32,8 @@ public class AdminService {
         long totalTrains = trainRepository.count();
         long totalBookings = bookingRepository.count();
 
-        LocalDateTime startOfDay = LocalDate.now().atStartOfDay();
-        LocalDateTime endOfDay = LocalDate.now().atTime(LocalTime.MAX);
+        LocalDateTime startOfDay = railwayTimeSupport.today().atStartOfDay();
+        LocalDateTime endOfDay = railwayTimeSupport.today().atTime(LocalTime.MAX);
         long todayBookings = bookingRepository.countTodayBookings(startOfDay, endOfDay);
 
         Double revenue = bookingRepository.sumRevenueByStatus(BookingStatus.CONFIRMED);
@@ -71,24 +72,23 @@ public class AdminService {
             int totalSeatsInTrain = train.getCoaches().stream().mapToInt(Coach::getTotalSeats).sum();
             if (totalSeatsInTrain == 0) totalSeatsInTrain = 100;
 
-            // Compute booked seats across active schedules for this train
+            // Compute booked leg occupancy across schedules for this train
             List<TrainSchedule> schedules = trainScheduleRepository.findByTrain(train);
-            int bookedSeats = 0;
-            int totalSeatsCount = 0;
+            long bookedLegs = 0;
+            long totalLegs = 0;
 
             for (TrainSchedule s : schedules) {
-                List<SeatInventory> invs = seatInventoryRepository.findByTrainSchedule(s);
-                totalSeatsCount += invs.size();
-                bookedSeats += (int) invs.stream().filter(si -> si.getStatus() == SeatInventoryStatus.BOOKED).count();
+                totalLegs += seatLegInventoryRepository.countByTrainSchedule(s);
+                bookedLegs += seatLegInventoryRepository.countByTrainScheduleAndStatus(s, SeatLegStatus.BOOKED);
             }
 
-            double occupancy = totalSeatsCount > 0 ? ((double) bookedSeats / totalSeatsCount) * 100.0 : 75.0;
+            double occupancy = totalLegs > 0 ? ((double) bookedLegs / totalLegs) * 100.0 : 0.0;
 
             occupancyMetrics.add(AdminDto.TrainOccupancyMetric.builder()
                     .trainNumber(train.getTrainNumber())
                     .trainName(train.getTrainName())
                     .totalSeats(totalSeatsInTrain)
-                    .bookedSeats(bookedSeats)
+                    .bookedSeats((int) bookedLegs)
                     .occupancyPercentage(Math.round(occupancy * 10.0) / 10.0)
                     .build());
         }

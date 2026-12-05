@@ -3,6 +3,7 @@ package com.railgo.entity;
 import com.fasterxml.jackson.annotation.JsonManagedReference;
 import jakarta.persistence.*;
 import lombok.*;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -97,6 +98,24 @@ public class Booking {
 
     @Column(name = "snapshot_route_version")
     private Integer snapshotRouteVersion;
+
+    @Column(name = "from_stop_number")
+    private Integer fromStopNumber;
+
+    @Column(name = "to_stop_number")
+    private Integer toStopNumber;
+
+    @Column(name = "boarding_date")
+    private LocalDate boardingDate;
+
+    @Column(name = "arrival_date")
+    private LocalDate arrivalDate;
+
+    @Column(name = "departure_instant")
+    private Instant departureInstant;
+
+    @Column(name = "arrival_instant")
+    private Instant arrivalInstant;
 
     @OneToMany(mappedBy = "booking", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.EAGER)
     @JsonManagedReference("booking-passengers")

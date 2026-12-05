@@ -54,7 +54,7 @@ class AdminFleetManagementTest {
     @Autowired private CoachRepository coachRepository;
     @Autowired private SeatRepository seatRepository;
     @Autowired private TrainScheduleRepository trainScheduleRepository;
-    @Autowired private SeatInventoryRepository seatInventoryRepository;
+    @Autowired private SeatLegInventoryRepository seatLegInventoryRepository;
     @Autowired private BookingRepository bookingRepository;
     @Autowired private PaymentRepository paymentRepository;
     @Autowired private NotificationRepository notificationRepository;
@@ -74,8 +74,8 @@ class AdminFleetManagementTest {
         refreshSessionRepository.deleteAll();
         notificationRepository.deleteAll();
         paymentRepository.deleteAll();
+        seatLegInventoryRepository.deleteAll();
         bookingRepository.deleteAll();
-        seatInventoryRepository.deleteAll();
         trainScheduleRepository.deleteAll();
         seatRepository.deleteAll();
         coachRepository.deleteAll();
@@ -333,7 +333,7 @@ class AdminFleetManagementTest {
                 .andReturn();
         JsonNode trainJson = objectMapper.readTree(created.getResponse().getContentAsString());
         Long trainId = trainJson.get("id").asLong();
-        Long scheduleId = trainJson.get("schedules").get(0).get("id").asLong();
+        Long scheduleId = trainJson.get("schedules").get(1).get("id").asLong();
 
         // Passenger creates booking
         MvcResult bookRes = mockMvc.perform(post("/api/bookings")

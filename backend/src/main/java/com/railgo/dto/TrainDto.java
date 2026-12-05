@@ -6,6 +6,7 @@ import com.railgo.entity.TrainStatus;
 import com.railgo.entity.TrainType;
 import lombok.*;
 
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
 
@@ -36,8 +37,17 @@ public class TrainDto {
         private String duration; // e.g. "3h 30m"
         private Double distanceKm;
         private Integer stopsCount;
-        private LocalDate journeyDate;
+        private LocalDate journeyDate; // Passenger boarding date
+        private LocalDate originServiceDate; // Train origin run date
+        private LocalDate boardingDate;
+        private LocalDate arrivalDate;
+        private Integer boardingDayOffset;
+        private Instant departureInstant;
+        private Instant arrivalInstant;
+        private Integer routeVersion;
+        private String runsOnDays;
 
+        private List<TrainStopDto> routeStops;
         private List<ClassOption> classes;
     }
 
@@ -114,6 +124,16 @@ public class TrainDto {
         private String trainNumber;
         private String trainName;
         private LocalDate journeyDate;
+        private LocalDate originServiceDate;
+        private LocalDate boardingDate;
+        private LocalDate arrivalDate;
+        private Long fromStationId;
+        private String fromStationCode;
+        private Long toStationId;
+        private String toStationCode;
+        private Integer fromStopNumber;
+        private Integer toStopNumber;
+        private Integer routeVersion;
         private List<CoachSeatDetail> coaches;
     }
 
@@ -137,8 +157,7 @@ public class TrainDto {
         private Long seatId;
         private Integer seatNumber;
         private SeatType seatType;
-        private String status; // AVAILABLE, LOCKED, BOOKED
-        private Long lockedByUserId;
+        private String status; // AVAILABLE, HELD, HELD_BY_ME, BOOKED
     }
 
     @Data
@@ -147,6 +166,9 @@ public class TrainDto {
     @Builder
     public static class LockSeatsRequest {
         private Long scheduleId;
+        private Long fromStationId;
+        private Long toStationId;
+        private CoachType coachType;
         private List<Long> seatIds;
     }
 

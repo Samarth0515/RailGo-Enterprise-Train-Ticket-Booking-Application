@@ -3,6 +3,7 @@ package com.railgo.service;
 import com.railgo.dto.StationDto;
 import com.railgo.dto.TrainDto;
 import com.railgo.entity.*;
+import com.railgo.exception.BadRequestException;
 import com.railgo.exception.ResourceNotFoundException;
 import com.railgo.repository.*;
 import lombok.RequiredArgsConstructor;
@@ -10,9 +11,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
-import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -26,45 +28,129 @@ public class TrainSearchService {
     private final TrainScheduleRepository trainScheduleRepository;
     private final CoachRepository coachRepository;
     private final SeatRepository seatRepository;
-    private final SeatInventoryRepository seatInventoryRepository;
+    private final SeatLegInventoryRepository seatLegInventoryRepository;
     private final FareService fareService;
+    private final RailwayTimeSupport railwayTimeSupport;
 
-    private static final DateTimeFormatter TIME_FORMATTER = DateTimeFormatter.ofPattern("HH:mm");
+    public record SearchPage(List<TrainDto.SearchResult> content, long totalElements, int page, int size) {}
 
-    @Transactional
-    public List<TrainDto.SearchResult> searchTrains(String originCode, String destCode, LocalDate journeyDate, CoachType requestedCoachType) {
-        Station origin = stationRepository.findByCodeIgnoreCase(originCode)
+    @Transactional(readOnly = true)
+    public List<TrainDto.SearchResult> searchTrains(
+            String originCode,
+            String destCode,
+            LocalDate journeyDate,
+            CoachType requestedCoachType) {
+        return searchTrainsPaged(originCode, destCode, journeyDate, requestedCoachType, null, null, 0, 100).content();
+    }
+
+    @Transactional(readOnly = true)
+    public SearchPage searchTrainsPaged(
+            String originCode,
+            String destCode,
+            LocalDate passengerBoardingDate,
+            CoachType requestedCoachType,
+            TrainType requestedTrainType,
+            String timeSlot,
+            int page,
+            int size) {
+
+        railwayTimeSupport.validateSearchDateWindow(passengerBoardingDate);
+
+        if (originCode == null || originCode.isBlank() || destCode == null || destCode.isBlank()) {
+            throw new BadRequestException("Origin and destination station codes are required");
+        }
+        if (originCode.trim().equalsIgnoreCase(destCode.trim())) {
+            throw new BadRequestException("Origin and destination stations must be different");
+        }
+
+        Station origin = stationRepository.findByCodeIgnoreCase(originCode.trim())
                 .orElseThrow(() -> new ResourceNotFoundException("Origin station not found with code: " + originCode));
-        Station destination = stationRepository.findByCodeIgnoreCase(destCode)
+        Station destination = stationRepository.findByCodeIgnoreCase(destCode.trim())
                 .orElseThrow(() -> new ResourceNotFoundException("Destination station not found with code: " + destCode));
 
-        List<Train> trains = trainStopRepository.findTrainsConnectingStations(origin.getId(), destination.getId());
+        if (!Boolean.TRUE.equals(origin.getActive()) || !Boolean.TRUE.equals(destination.getActive())) {
+            throw new BadRequestException("Selected origin or destination station is inactive");
+        }
+
+        int safePage = Math.max(0, page);
+        int safeSize = Math.min(Math.max(1, size), 100);
+
+        List<Train> candidateTrains = trainStopRepository.findTrainsConnectingStations(origin.getId(), destination.getId());
+        if (candidateTrains.isEmpty()) {
+            return new SearchPage(List.of(), 0, safePage, safeSize);
+        }
+
+        if (requestedTrainType != null) {
+            candidateTrains = candidateTrains.stream()
+                    .filter(t -> t.getTrainType() == requestedTrainType)
+                    .toList();
+        }
+
+        if (candidateTrains.isEmpty()) {
+            return new SearchPage(List.of(), 0, safePage, safeSize);
+        }
+
+        Instant nowInstant = railwayTimeSupport.nowInstant();
+        LocalDateTime nowLocalDateTime = railwayTimeSupport.nowDateTime();
+        Instant cutoffLimit = nowInstant.plus(Duration.ofMinutes(railwayTimeSupport.getBookingCutoffMinutes()));
+
         List<TrainDto.SearchResult> results = new ArrayList<>();
 
-        for (Train train : trains) {
-            // Check runsOnDays
-            if (!isTrainRunningOnDate(train, journeyDate)) {
+        for (Train train : candidateTrains) {
+            if (train.getStatus() != TrainStatus.ACTIVE) {
                 continue;
             }
 
-            TrainSchedule schedule = getOrCreateSchedule(train, journeyDate);
-            if (schedule.getStatus() != TrainStatus.ACTIVE) {
-                continue;
-            }
-            ensureSeatInventoriesInitialized(schedule);
-
-            TrainStop originStop = trainStopRepository.findByTrainAndStation(train, origin).orElse(null);
-            TrainStop destStop = trainStopRepository.findByTrainAndStation(train, destination).orElse(null);
+            List<TrainStop> routeStops = trainStopRepository.findByTrainOrderByStopNumberAsc(train);
+            TrainStop originStop = routeStops.stream()
+                    .filter(s -> Objects.equals(s.getStation().getId(), origin.getId()))
+                    .findFirst().orElse(null);
+            TrainStop destStop = routeStops.stream()
+                    .filter(s -> Objects.equals(s.getStation().getId(), destination.getId()))
+                    .findFirst().orElse(null);
 
             if (originStop == null || destStop == null || originStop.getStopNumber() >= destStop.getStopNumber()) {
                 continue;
             }
 
-            double distanceKm = Math.abs(destStop.getDistanceFromSourceKm() - originStop.getDistanceFromSourceKm());
-            int stopsCount = destStop.getStopNumber() - originStop.getStopNumber() - 1;
-            String duration = calculateDuration(originStop.getDepartureTime(), destStop.getArrivalTime(), destStop.getDayNumber() - originStop.getDayNumber());
+            if (!matchesTimeSlot(originStop.getDepartureTime(), timeSlot)) {
+                continue;
+            }
 
-            // Build class options
+            LocalDate originServiceDate = railwayTimeSupport.resolveOriginServiceDate(passengerBoardingDate, originStop);
+            if (!railwayTimeSupport.isTrainRunningOnOriginDate(train, originServiceDate)) {
+                continue;
+            }
+
+            Optional<TrainSchedule> scheduleOpt = trainScheduleRepository.findByTrainAndJourneyDate(train, originServiceDate);
+            if (scheduleOpt.isEmpty()) {
+                continue;
+            }
+            TrainSchedule schedule = scheduleOpt.get();
+            if (schedule.getStatus() != TrainStatus.ACTIVE) {
+                continue;
+            }
+            if (!Objects.equals(schedule.getRouteVersion(), train.getRouteVersion())) {
+                continue;
+            }
+
+            Instant departureInstant = railwayTimeSupport.resolveDepartureInstant(schedule, originStop);
+            Instant arrivalInstant = railwayTimeSupport.resolveArrivalInstant(schedule, destStop);
+
+            // Hide trains that have already departed or crossed booking cutoff
+            if (!departureInstant.isAfter(cutoffLimit)) {
+                continue;
+            }
+
+            LocalDate arrivalDate = railwayTimeSupport.resolveStopDate(originServiceDate, destStop);
+            double distanceKm = Math.abs(destStop.getDistanceFromSourceKm() - originStop.getDistanceFromSourceKm());
+            int stopsCount = Math.max(0, destStop.getStopNumber() - originStop.getStopNumber() - 1);
+            String duration = railwayTimeSupport.formatDuration(departureInstant, arrivalInstant);
+
+            int fromSeq = originStop.getStopNumber();
+            int toSeq = destStop.getStopNumber();
+            long requiredLegs = toSeq - fromSeq;
+
             List<Coach> coaches = coachRepository.findByTrainOrderByCoachNumberAsc(train);
             Set<CoachType> trainCoachTypes = coaches.stream()
                     .map(Coach::getCoachType)
@@ -76,17 +162,11 @@ public class TrainSearchService {
                     continue;
                 }
 
-                long availableSeats = seatInventoryRepository.countAvailableSeatsByScheduleAndCoachType(schedule, coachType);
-                FareService.FareBreakdown fare = fareService.calculateFare(distanceKm, coachType, 1);
+                long availableSeats = seatLegInventoryRepository.countAvailableSeatsAcrossLegs(
+                        schedule, train, coachType, fromSeq, toSeq, requiredLegs, nowLocalDateTime);
 
-                String statusBadge;
-                if (availableSeats > 5) {
-                    statusBadge = "AVAILABLE " + availableSeats;
-                } else if (availableSeats > 0) {
-                    statusBadge = "RAC " + availableSeats;
-                } else {
-                    statusBadge = "WL 12";
-                }
+                FareService.FareBreakdown fare = fareService.calculateFare(distanceKm, coachType, 1);
+                String statusBadge = availableSeats > 0 ? "AVAILABLE " + availableSeats : "SOLD_OUT";
 
                 classOptions.add(TrainDto.ClassOption.builder()
                         .coachType(coachType)
@@ -102,6 +182,8 @@ public class TrainSearchService {
             if (classOptions.isEmpty()) {
                 continue;
             }
+
+            List<TrainDto.TrainStopDto> stopDtos = routeStops.stream().map(this::mapStopToDto).toList();
 
             results.add(TrainDto.SearchResult.builder()
                     .scheduleId(schedule.getId())
@@ -120,13 +202,27 @@ public class TrainSearchService {
                     .arrivalTime(destStop.getArrivalTime())
                     .duration(duration)
                     .distanceKm(distanceKm)
-                    .stopsCount(Math.max(0, stopsCount))
-                    .journeyDate(journeyDate)
+                    .stopsCount(stopsCount)
+                    .journeyDate(passengerBoardingDate)
+                    .originServiceDate(originServiceDate)
+                    .boardingDate(passengerBoardingDate)
+                    .arrivalDate(arrivalDate)
+                    .boardingDayOffset(Math.max(0, originStop.getDayNumber() - 1))
+                    .departureInstant(departureInstant)
+                    .arrivalInstant(arrivalInstant)
+                    .routeVersion(schedule.getRouteVersion())
+                    .runsOnDays(train.getRunsOnDays())
+                    .routeStops(stopDtos)
                     .classes(classOptions)
                     .build());
         }
 
-        return results;
+        results.sort(Comparator.comparing(TrainDto.SearchResult::getDepartureInstant));
+
+        long total = results.size();
+        int fromIdx = Math.min(safePage * safeSize, results.size());
+        int toIdx = Math.min(fromIdx + safeSize, results.size());
+        return new SearchPage(results.subList(fromIdx, toIdx), total, safePage, safeSize);
     }
 
     @Transactional(readOnly = true)
@@ -137,20 +233,7 @@ public class TrainSearchService {
         List<TrainStop> stops = trainStopRepository.findByTrainOrderByStopNumberAsc(train);
         List<Coach> coaches = coachRepository.findByTrainOrderByCoachNumberAsc(train);
 
-        List<TrainDto.TrainStopDto> stopDtos = stops.stream().map(stop -> TrainDto.TrainStopDto.builder()
-                .id(stop.getId())
-                .stationId(stop.getStation().getId())
-                .stationCode(stop.getStation().getCode())
-                .stationName(stop.getStation().getName())
-                .city(stop.getStation().getCity())
-                .stopNumber(stop.getStopNumber())
-                .arrivalTime(stop.getArrivalTime())
-                .departureTime(stop.getDepartureTime())
-                .distanceFromSourceKm(stop.getDistanceFromSourceKm())
-                .dayNumber(stop.getDayNumber())
-                .haltMinutes(stop.getHaltMinutes())
-                .platform(stop.getPlatform())
-                .build()).collect(Collectors.toList());
+        List<TrainDto.TrainStopDto> stopDtos = stops.stream().map(this::mapStopToDto).collect(Collectors.toList());
 
         List<TrainDto.CoachSummary> coachSummaries = coaches.stream().map(c -> TrainDto.CoachSummary.builder()
                 .id(c.getId())
@@ -176,34 +259,79 @@ public class TrainSearchService {
                 .build();
     }
 
-    @Transactional
-    public TrainDto.CoachSeatMapResponse getCoachSeatMap(Long scheduleId) {
+    @Transactional(readOnly = true)
+    public TrainDto.CoachSeatMapResponse getCoachSeatMap(
+            Long scheduleId,
+            Long fromStationId,
+            Long toStationId,
+            Long currentUserId) {
         TrainSchedule schedule = trainScheduleRepository.findById(scheduleId)
                 .orElseThrow(() -> new ResourceNotFoundException("Train schedule not found with id: " + scheduleId));
 
-        ensureSeatInventoriesInitialized(schedule);
-
         Train train = schedule.getTrain();
-        List<Coach> coaches = coachRepository.findByTrainOrderByCoachNumberAsc(train);
+        if (train.getStatus() != TrainStatus.ACTIVE || schedule.getStatus() != TrainStatus.ACTIVE) {
+            throw new BadRequestException("Seat map unavailable because this train or dated schedule is not active");
+        }
+        if (!Objects.equals(schedule.getRouteVersion(), train.getRouteVersion())) {
+            throw new BadRequestException("Schedule route version is stale for current train configuration");
+        }
+        if (!railwayTimeSupport.isTrainRunningOnOriginDate(train, schedule.getJourneyDate())) {
+            throw new BadRequestException("Train does not operate on origin service date " + schedule.getJourneyDate());
+        }
 
+        List<TrainStop> stops = trainStopRepository.findByTrainOrderByStopNumberAsc(train);
+        if (stops.size() < 2) {
+            throw new BadRequestException("Train route has fewer than 2 stops");
+        }
+
+        TrainStop fromStop;
+        TrainStop toStop;
+        if (fromStationId != null && toStationId != null) {
+            fromStop = stops.stream()
+                    .filter(s -> Objects.equals(s.getStation().getId(), fromStationId))
+                    .findFirst()
+                    .orElseThrow(() -> new BadRequestException("Origin stop not found on train route"));
+            toStop = stops.stream()
+                    .filter(s -> Objects.equals(s.getStation().getId(), toStationId))
+                    .findFirst()
+                    .orElseThrow(() -> new BadRequestException("Destination stop not found on train route"));
+        } else {
+            fromStop = stops.get(0);
+            toStop = stops.get(stops.size() - 1);
+        }
+
+        if (fromStop.getStopNumber() >= toStop.getStopNumber()) {
+            throw new BadRequestException("Origin stop must precede destination stop");
+        }
+
+        LocalDate boardingDate = railwayTimeSupport.resolveStopDate(schedule.getJourneyDate(), fromStop);
+        LocalDate arrivalDate = railwayTimeSupport.resolveStopDate(schedule.getJourneyDate(), toStop);
+        Instant departureInstant = railwayTimeSupport.resolveDepartureInstant(schedule, fromStop);
+        railwayTimeSupport.validateDepartureWithinBookingWindow(boardingDate, departureInstant);
+
+        int fromSeq = fromStop.getStopNumber();
+        int toSeq = toStop.getStopNumber();
+        int requiredLegs = toSeq - fromSeq;
+
+        List<SeatLegInventory> legRows = seatLegInventoryRepository.findByScheduleAndLegRange(schedule, fromSeq, toSeq);
+        Map<Long, List<SeatLegInventory>> legsBySeatId = legRows.stream()
+                .collect(Collectors.groupingBy(sli -> sli.getSeat().getId()));
+
+        LocalDateTime now = railwayTimeSupport.nowDateTime();
+        List<Coach> coaches = coachRepository.findByTrainOrderByCoachNumberAsc(train);
         List<TrainDto.CoachSeatDetail> coachDetails = new ArrayList<>();
 
         for (Coach coach : coaches) {
-            List<SeatInventory> inventories = seatInventoryRepository.findByScheduleAndCoach(schedule, coach);
-            Map<Long, SeatInventory> inventoryMap = inventories.stream()
-                    .collect(Collectors.toMap(si -> si.getSeat().getId(), si -> si, (a, b) -> a));
-
             List<Seat> seats = seatRepository.findByCoachOrderBySeatNumberAsc(coach);
             List<TrainDto.SeatDetail> seatDetails = seats.stream().map(seat -> {
-                SeatInventory inv = inventoryMap.get(seat.getId());
-                String status = (inv != null) ? inv.getStatus().name() : SeatInventoryStatus.AVAILABLE.name();
+                List<SeatLegInventory> seatLegs = legsBySeatId.getOrDefault(seat.getId(), List.of());
+                String sanitizedStatus = resolveSanitizedSeatStatus(seatLegs, requiredLegs, now, currentUserId);
 
                 return TrainDto.SeatDetail.builder()
                         .seatId(seat.getId())
                         .seatNumber(seat.getSeatNumber())
                         .seatType(seat.getSeatType())
-                        .status(status)
-                        .lockedByUserId(null)
+                        .status(sanitizedStatus)
                         .build();
             }).collect(Collectors.toList());
 
@@ -220,69 +348,88 @@ public class TrainSearchService {
                 .scheduleId(schedule.getId())
                 .trainNumber(train.getTrainNumber())
                 .trainName(train.getTrainName())
-                .journeyDate(schedule.getJourneyDate())
+                .journeyDate(boardingDate)
+                .originServiceDate(schedule.getJourneyDate())
+                .boardingDate(boardingDate)
+                .arrivalDate(arrivalDate)
+                .fromStationId(fromStop.getStation().getId())
+                .fromStationCode(fromStop.getStation().getCode())
+                .toStationId(toStop.getStation().getId())
+                .toStationCode(toStop.getStation().getCode())
+                .fromStopNumber(fromSeq)
+                .toStopNumber(toSeq)
+                .routeVersion(schedule.getRouteVersion())
                 .coaches(coachDetails)
                 .build();
     }
 
-    public TrainSchedule getOrCreateSchedule(Train train, LocalDate journeyDate) {
-        return trainScheduleRepository.findByTrainAndJourneyDate(train, journeyDate)
-                .orElseGet(() -> trainScheduleRepository.save(TrainSchedule.builder()
-                        .train(train)
-                        .journeyDate(journeyDate)
-                        .status(TrainStatus.ACTIVE)
-                        .build()));
-    }
-
-    public void ensureSeatInventoriesInitialized(TrainSchedule schedule) {
-        List<SeatInventory> existing = seatInventoryRepository.findByTrainSchedule(schedule);
-        if (!existing.isEmpty()) {
-            return;
+    private String resolveSanitizedSeatStatus(
+            List<SeatLegInventory> seatLegs,
+            int requiredLegs,
+            LocalDateTime now,
+            Long currentUserId) {
+        // Never mark missing or incomplete inventory as available
+        if (seatLegs.size() < requiredLegs) {
+            return SeatLegStatus.BOOKED.name();
         }
 
-        List<Coach> coaches = coachRepository.findByTrainOrderByCoachNumberAsc(schedule.getTrain());
-        List<SeatInventory> newInventories = new ArrayList<>();
+        boolean heldByOther = false;
+        boolean heldByMe = false;
 
-        for (Coach coach : coaches) {
-            List<Seat> seats = seatRepository.findByCoachOrderBySeatNumberAsc(coach);
-            for (Seat seat : seats) {
-                newInventories.add(SeatInventory.builder()
-                        .trainSchedule(schedule)
-                        .seat(seat)
-                        .status(SeatInventoryStatus.AVAILABLE)
-                        .build());
+        for (SeatLegInventory leg : seatLegs) {
+            if (leg.getStatus() == SeatLegStatus.BOOKED) {
+                return SeatLegStatus.BOOKED.name();
+            }
+            if (leg.getStatus() == SeatLegStatus.HELD
+                    && leg.getLockedUntil() != null
+                    && leg.getLockedUntil().isAfter(now)) {
+                if (currentUserId != null && Objects.equals(leg.getLockedByUserId(), currentUserId)) {
+                    heldByMe = true;
+                } else {
+                    heldByOther = true;
+                }
             }
         }
 
-        if (!newInventories.isEmpty()) {
-            seatInventoryRepository.saveAll(newInventories);
+        if (heldByOther) {
+            return SeatLegStatus.HELD.name();
         }
+        if (heldByMe) {
+            return "HELD_BY_ME";
+        }
+        return SeatLegStatus.AVAILABLE.name();
     }
 
-    private boolean isTrainRunningOnDate(Train train, LocalDate date) {
-        if ("ALL".equalsIgnoreCase(train.getRunsOnDays())) {
+    private boolean matchesTimeSlot(String depTimeStr, String timeSlot) {
+        if (timeSlot == null || timeSlot.isBlank()) {
             return true;
         }
-        String dayOfWeek = date.getDayOfWeek().name().substring(0, 3); // MON, TUE...
-        return train.getRunsOnDays().toUpperCase().contains(dayOfWeek);
+        LocalTime dep = LocalTime.parse(depTimeStr);
+        int hour = dep.getHour();
+        return switch (timeSlot.trim().toUpperCase()) {
+            case "EARLY_MORNING" -> hour < 6;
+            case "MORNING" -> hour >= 6 && hour < 12;
+            case "AFTERNOON" -> hour >= 12 && hour < 18;
+            case "NIGHT" -> hour >= 18;
+            default -> throw new BadRequestException("Unsupported timeSlot filter: " + timeSlot);
+        };
     }
 
-    private String calculateDuration(String depTimeStr, String arrTimeStr, int dayDiff) {
-        try {
-            LocalTime dep = LocalTime.parse(depTimeStr, TIME_FORMATTER);
-            LocalTime arr = LocalTime.parse(arrTimeStr, TIME_FORMATTER);
-
-            long minutes = Duration.between(dep, arr).toMinutes();
-            if (minutes < 0 || dayDiff > 0) {
-                minutes += (dayDiff > 0 ? dayDiff : 1) * 24 * 60;
-            }
-
-            long hours = minutes / 60;
-            long mins = minutes % 60;
-            return hours + "h " + (mins > 0 ? mins + "m" : "00m");
-        } catch (Exception e) {
-            return "—";
-        }
+    private TrainDto.TrainStopDto mapStopToDto(TrainStop stop) {
+        return TrainDto.TrainStopDto.builder()
+                .id(stop.getId())
+                .stationId(stop.getStation().getId())
+                .stationCode(stop.getStation().getCode())
+                .stationName(stop.getStation().getName())
+                .city(stop.getStation().getCity())
+                .stopNumber(stop.getStopNumber())
+                .arrivalTime(stop.getArrivalTime())
+                .departureTime(stop.getDepartureTime())
+                .distanceFromSourceKm(stop.getDistanceFromSourceKm())
+                .dayNumber(stop.getDayNumber())
+                .haltMinutes(stop.getHaltMinutes())
+                .platform(stop.getPlatform())
+                .build();
     }
 
     private StationDto mapStationToDto(Station station) {
@@ -292,6 +439,7 @@ public class TrainSearchService {
                 .name(station.getName())
                 .city(station.getCity())
                 .state(station.getState())
+                .active(Boolean.TRUE.equals(station.getActive()))
                 .build();
     }
 }
