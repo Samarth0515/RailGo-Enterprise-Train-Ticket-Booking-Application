@@ -11,23 +11,27 @@ export const bookingService = {
     return res.data;
   },
 
-  async getBookingByPnr(pnr) {
-    const res = await api.get(`/bookings/pnr/${pnr}`);
+  async getBookingByPnr(pnr, options = {}) {
+    const res = await api.get(`/bookings/pnr/${encodeURIComponent(pnr)}`, {
+      signal: options.signal,
+    });
     return res.data;
   },
 
-  async getMyBookings() {
-    const res = await api.get('/bookings/my-bookings');
+  async getMyBookings(options = {}) {
+    const res = await api.get('/bookings/my-bookings', {
+      signal: options.signal,
+    });
     return res.data;
   },
 
   async cancelBooking(pnr) {
-    const res = await api.post(`/bookings/${pnr}/cancel`);
+    const res = await api.post(`/bookings/${encodeURIComponent(pnr)}/cancel`);
     return res.data;
   },
 
   async downloadTicketPdf(pnr) {
-    const res = await api.get(`/bookings/${pnr}/ticket-pdf`, {
+    const res = await api.get(`/bookings/${encodeURIComponent(pnr)}/ticket-pdf`, {
       responseType: 'blob',
     });
     const blob = new Blob([res.data], { type: 'application/pdf' });

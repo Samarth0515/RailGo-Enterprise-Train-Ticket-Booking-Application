@@ -7,12 +7,14 @@ import com.railgo.entity.User;
 import com.railgo.exception.BadRequestException;
 import com.railgo.exception.ResourceNotFoundException;
 import com.railgo.repository.NotificationRepository;
+import com.railgo.repository.RefreshSessionRepository;
 import com.railgo.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -22,6 +24,7 @@ public class UserService {
 
     private final UserRepository userRepository;
     private final NotificationRepository notificationRepository;
+    private final RefreshSessionRepository refreshSessionRepository;
     private final PasswordEncoder passwordEncoder;
 
     @Transactional(readOnly = true)
@@ -51,7 +54,11 @@ public class UserService {
             user.setName(request.getName().trim());
         }
         if (request.getMobile() != null && !request.getMobile().trim().isEmpty()) {
-            user.setMobile(request.getMobile().trim());
+            String normalizedMobile = request.getMobile().trim();
+            if (userRepository.existsByMobileAndIdNot(normalizedMobile, userId)) {
+                throw new BadRequestException("Mobile number is already registered");
+            }
+            user.setMobile(normalizedMobile);
         }
         if (request.getDateOfBirth() != null) {
             user.setDateOfBirth(request.getDateOfBirth());
@@ -92,7 +99,10 @@ public class UserService {
         }
 
         user.setPassword(passwordEncoder.encode(request.getNewPassword()));
+        long nextVersion = (user.getTokenVersion() != null ? user.getTokenVersion() : 0L) + 1L;
+        user.setTokenVersion(nextVersion);
         userRepository.save(user);
+        refreshSessionRepository.revokeAllForUser(userId, LocalDateTime.now(), "PASSWORD_CHANGED");
     }
 
     @Transactional(readOnly = true)
@@ -114,12 +124,8 @@ public class UserService {
 
     @Transactional
     public void markNotificationRead(Long notificationId, Long userId) {
-        Notification notification = notificationRepository.findById(notificationId)
+        Notification notification = notificationRepository.findByIdAndUserId(notificationId, userId)
                 .orElseThrow(() -> new ResourceNotFoundException("Notification not found with id: " + notificationId));
-
-        if (!notification.getUser().getId().equals(userId)) {
-            throw new BadRequestException("Not authorized to access this notification");
-        }
 
         notification.setIsRead(true);
         notificationRepository.save(notification);

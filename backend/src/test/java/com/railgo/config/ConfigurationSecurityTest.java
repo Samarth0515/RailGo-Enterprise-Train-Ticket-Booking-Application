@@ -47,13 +47,13 @@ class ConfigurationSecurityTest {
                 .andExpect(status().isOk());
 
         mockMvc.perform(get("/api/bookings/my-bookings"))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isUnauthorized());
 
         mockMvc.perform(get("/h2-console"))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isUnauthorized());
 
         mockMvc.perform(get("/swagger-ui.html"))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isUnauthorized());
     }
 
     @Test
@@ -74,7 +74,8 @@ class ConfigurationSecurityTest {
                 .withProperty("springdoc.swagger-ui.enabled", "false")
                 .withProperty("springdoc.api-docs.enabled", "false")
                 .withProperty("app.cors.allowed-origins", "https://railgo.example.com")
-                .withProperty("spring.datasource.username", "railgo_app");
+                .withProperty("spring.datasource.username", "railgo_app")
+                .withProperty("app.auth.cookie-secure", "true");
         env.setActiveProfiles("prod");
 
         RuntimeSecurityValidator validator = new RuntimeSecurityValidator(env);
@@ -109,7 +110,8 @@ class ConfigurationSecurityTest {
                 .withProperty("springdoc.swagger-ui.enabled", "false")
                 .withProperty("springdoc.api-docs.enabled", "false")
                 .withProperty("app.cors.allowed-origins", "https://railgo.example.com")
-                .withProperty("spring.datasource.username", "railgo_app");
+                .withProperty("spring.datasource.username", "railgo_app")
+                .withProperty("app.auth.cookie-secure", "true");
         env.setActiveProfiles("prod");
         return env;
     }

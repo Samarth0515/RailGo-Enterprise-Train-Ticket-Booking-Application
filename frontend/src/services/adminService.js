@@ -11,6 +11,21 @@ export const adminService = {
     return res.data;
   },
 
+  async downloadBookingPdf(pnr) {
+    const res = await api.get(`/admin/bookings/${encodeURIComponent(pnr)}/ticket-pdf`, {
+      responseType: 'blob',
+    });
+    const blob = new Blob([res.data], { type: 'application/pdf' });
+    const url = window.URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', `RailGo_Ticket_${pnr}.pdf`);
+    document.body.appendChild(link);
+    link.click();
+    link.parentNode.removeChild(link);
+    window.URL.revokeObjectURL(url);
+  },
+
   async getAllTrains() {
     const res = await api.get('/admin/trains');
     return res.data;

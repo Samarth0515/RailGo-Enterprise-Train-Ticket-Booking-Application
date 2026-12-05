@@ -47,5 +47,9 @@ public class RuntimeSecurityValidator {
         if ("root".equalsIgnoreCase(dbUsername.trim())) {
             throw new IllegalStateException("Production profile forbids running datasource as MySQL 'root'");
         }
+
+        if (!environment.getProperty("app.auth.cookie-secure", Boolean.class, false)) {
+            throw new IllegalStateException("Production profile requires app.auth.cookie-secure=true");
+        }
     }
 }

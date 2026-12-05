@@ -25,12 +25,14 @@ export const Navbar = () => {
   const dropdownRef = useRef(null);
 
   useEffect(() => {
-    if (isAuthenticated) {
+    if (isAuthenticated && user?.id) {
       api.get('/users/notifications/unread-count')
         .then((res) => setUnreadCount(res.data.unreadCount || 0))
-        .catch(() => {});
+        .catch(() => setUnreadCount(0));
+    } else {
+      setUnreadCount(0);
     }
-  }, [isAuthenticated, location.pathname]);
+  }, [isAuthenticated, user?.id, location.pathname]);
 
   // Close dropdown on click outside
   useEffect(() => {
@@ -43,10 +45,11 @@ export const Navbar = () => {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  const handleLogout = () => {
-    logout();
+  const handleLogout = async () => {
     setDropdownOpen(false);
+    setMobileMenuOpen(false);
     navigate('/');
+    await logout();
   };
 
   const isActive = (path) => location.pathname === path;

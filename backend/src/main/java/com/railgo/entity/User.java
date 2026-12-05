@@ -25,7 +25,7 @@ public class User {
     @Column(nullable = false, unique = true)
     private String email;
 
-    @Column(nullable = false)
+    @Column(nullable = false, unique = true)
     private String mobile;
 
     @JsonIgnore
@@ -42,6 +42,14 @@ public class User {
     @Column(nullable = false)
     @Builder.Default
     private Role role = Role.ROLE_USER;
+
+    @Column(nullable = false)
+    @Builder.Default
+    private Boolean enabled = true;
+
+    @Column(nullable = false)
+    @Builder.Default
+    private Long tokenVersion = 0L;
 
     @Builder.Default
     private LocalDateTime createdAt = LocalDateTime.now();

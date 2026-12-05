@@ -26,6 +26,8 @@ springdoc:
     enabled: false
 
 app:
+  auth:
+    cookie-secure: ${APP_AUTH_COOKIE_SECURE:true}
   seed:
     demo: false
   payment:

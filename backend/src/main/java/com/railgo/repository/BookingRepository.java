@@ -14,7 +14,9 @@ import java.util.Optional;
 @Repository
 public interface BookingRepository extends JpaRepository<Booking, Long> {
     Optional<Booking> findByPnr(String pnr);
+    Optional<Booking> findByPnrAndUserId(String pnr, Long userId);
     List<Booking> findByUserOrderByBookingDateDesc(User user);
+    List<Booking> findByUserIdOrderByBookingDateDesc(Long userId);
     List<Booking> findByStatusOrderByBookingDateDesc(BookingStatus status);
     List<Booking> findAllByOrderByBookingDateDesc();
 

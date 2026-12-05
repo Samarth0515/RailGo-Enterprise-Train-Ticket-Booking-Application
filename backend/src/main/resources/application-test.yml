@@ -23,6 +23,11 @@ springdoc:
     enabled: false
 
 app:
+  auth:
+    cookie-secure: false
+  rate-limit:
+    auth:
+      enabled: false
   seed:
     demo: false
   payment:
