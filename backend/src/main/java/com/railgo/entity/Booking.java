@@ -71,6 +71,33 @@ public class Booking {
 
     private LocalDateTime cancelledAt;
 
+    @Column(name = "snapshot_train_number", length = 10)
+    private String snapshotTrainNumber;
+
+    @Column(name = "snapshot_train_name")
+    private String snapshotTrainName;
+
+    @Column(name = "snapshot_from_station_code", length = 10)
+    private String snapshotFromStationCode;
+
+    @Column(name = "snapshot_from_station_name")
+    private String snapshotFromStationName;
+
+    @Column(name = "snapshot_to_station_code", length = 10)
+    private String snapshotToStationCode;
+
+    @Column(name = "snapshot_to_station_name")
+    private String snapshotToStationName;
+
+    @Column(name = "snapshot_departure_time", length = 20)
+    private String snapshotDepartureTime;
+
+    @Column(name = "snapshot_arrival_time", length = 20)
+    private String snapshotArrivalTime;
+
+    @Column(name = "snapshot_route_version")
+    private Integer snapshotRouteVersion;
+
     @OneToMany(mappedBy = "booking", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.EAGER)
     @JsonManagedReference("booking-passengers")
     @Builder.Default

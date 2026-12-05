@@ -48,6 +48,9 @@ public class TrainSearchService {
             }
 
             TrainSchedule schedule = getOrCreateSchedule(train, journeyDate);
+            if (schedule.getStatus() != TrainStatus.ACTIVE) {
+                continue;
+            }
             ensureSeatInventoriesInitialized(schedule);
 
             TrainStop originStop = trainStopRepository.findByTrainAndStation(train, origin).orElse(null);
@@ -278,7 +281,7 @@ public class TrainSearchService {
             long mins = minutes % 60;
             return hours + "h " + (mins > 0 ? mins + "m" : "00m");
         } catch (Exception e) {
-            return "3h 30m";
+            return "—";
         }
     }
 

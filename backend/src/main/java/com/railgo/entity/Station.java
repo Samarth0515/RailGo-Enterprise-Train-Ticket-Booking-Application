@@ -27,4 +27,8 @@ public class Station {
 
     @Column(nullable = false)
     private String state; // e.g., Maharashtra
+
+    @Column(nullable = false)
+    @Builder.Default
+    private Boolean active = true;
 }

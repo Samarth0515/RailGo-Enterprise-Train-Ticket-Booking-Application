@@ -13,4 +13,5 @@ public interface CoachRepository extends JpaRepository<Coach, Long> {
     List<Coach> findByTrainOrderByCoachNumberAsc(Train train);
     List<Coach> findByTrainAndCoachType(Train train, CoachType coachType);
     Optional<Coach> findByTrainAndCoachNumber(Train train, String coachNumber);
+    void deleteByTrain(Train train);
 }

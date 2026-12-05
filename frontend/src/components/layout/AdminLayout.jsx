@@ -25,9 +25,9 @@ export const AdminLayout = ({ children, title = 'Admin Dashboard' }) => {
     { name: 'Users Master', path: '/admin/users', icon: Users },
   ];
 
-  const handleLogout = () => {
-    logout();
+  const handleLogout = async () => {
     navigate('/login');
+    await logout();
   };
 
   return (

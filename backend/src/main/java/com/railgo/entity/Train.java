@@ -3,6 +3,7 @@ package com.railgo.entity;
 import com.fasterxml.jackson.annotation.JsonManagedReference;
 import jakarta.persistence.*;
 import lombok.*;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -55,6 +56,21 @@ public class Train {
     @Column(nullable = false)
     @Builder.Default
     private String runsOnDays = "ALL";
+
+    @Column(nullable = false)
+    @Builder.Default
+    private Integer routeVersion = 1;
+
+    @Column(nullable = false)
+    @Builder.Default
+    private Integer coachVersion = 1;
+
+    private LocalDateTime updatedAt;
+
+    @PreUpdate
+    public void preUpdate() {
+        this.updatedAt = LocalDateTime.now();
+    }
 
     @OneToMany(mappedBy = "train", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.LAZY)
     @OrderBy("stopNumber ASC")
