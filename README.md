@@ -1,147 +1,135 @@
-# 🚆 RailGo — Enterprise Train Ticket Booking Platform
+# RailGo — Train Ticket Booking Platform
 
 [![Spring Boot](https://img.shields.io/badge/Spring_Boot-3.3.4-6DB33F?style=for-the-badge&logo=springboot&logoColor=white)](https://spring.io/projects/spring-boot)
 [![React](https://img.shields.io/badge/React-18-61DAFB?style=for-the-badge&logo=react&logoColor=black)](https://reactjs.org/)
 [![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-3.4-38B2AC?style=for-the-badge&logo=tailwind-css&logoColor=white)](https://tailwindcss.com/)
 [![MySQL](https://img.shields.io/badge/MySQL-8.0-4479A1?style=for-the-badge&logo=mysql&logoColor=white)](https://www.mysql.com/)
+[![Flyway](https://img.shields.io/badge/Flyway-Migrations-CC0200?style=for-the-badge&logo=flyway&logoColor=white)](https://flywaydb.org/)
 [![JWT](https://img.shields.io/badge/Security-Spring_Security_%2B_JWT-000000?style=for-the-badge&logo=json-web-tokens&logoColor=white)](https://jwt.io/)
-[![Swagger](https://img.shields.io/badge/OpenAPI-Swagger_3-85EA2D?style=for-the-badge&logo=swagger&logoColor=black)](http://localhost:8080/swagger-ui.html)
 
-A full-stack, enterprise-ready **Train Ticket Booking Platform** built with **Spring Boot 3 (Java 21), React (Vite + Tailwind CSS + Framer Motion), MySQL / H2, Spring Security + JWT**, and OpenPDF for official electronic boarding passes.
+A full-stack demonstration **Train Ticket Booking Platform** built with **Spring Boot 3 (Java 21), React 18 (Vite + Tailwind CSS + Framer Motion), MySQL 8.0, Flyway, Spring Security + JWT**, and OpenPDF for electronic ticket slips.
 
----
-
-## 🌟 Key Highlights & Portfolio Capabilities
-
-1. **Anti-Double Booking & Concurrency Engine**:
-   - Database transactions (`@Transactional`) with **pessimistic write locking** (`@Lock(LockModeType.PESSIMISTIC_WRITE)`) on `SeatInventory`.
-   - Temporary seat locking (5 minutes expiry) with automated scheduled background releases (`@Scheduled(fixedRate = 60000)`).
-   - Database-level unique constraint guards on `(train_schedule_id, seat_id)`.
-
-2. **Route Progression & Stop Sequence Matching**:
-   - Trains contain ordered intermediate `TrainStop` stops (e.g. Mumbai CSMT → Kalyan → Lonavala → Pune).
-   - Dynamic stop routing matches any origin and destination pair where `stopNumber(origin) < stopNumber(destination)`, accurately calculating departure timings, arrival timings, duration, and intermediate halt counts.
-
-3. **Dynamic Distance-Based Fare Engine**:
-   - Distance (km) between origin stop and destination stop multiplied by Indian Railways class multipliers (`1A`, `2A`, `3A`, `SL`, `CC`, `2S`).
-   - Auto-calculation of fixed reservation fee and 5% GST on AC coaches.
-   - Verified automated cancellation refund calculation deducting standard class fees.
-
-4. **Authentic Interactive Coach Seat Maps**:
-   - Visual coach layouts for Indian Railways sleeper bays (Lower, Middle, Upper, Side Lower, Side Upper) and Chair Car (3x2 Window/Aisle).
-   - Real-time berth status: Available, Selected, and Occupied.
-
-5. **Official Electronic Ticket Slip (PDF)**:
-   - Server-side streaming PDF generation using OpenPDF with authentic PNR header, passenger berth list, barcode, tax audit, and instructions.
-
-6. **Role-Based Access Control (RBAC)**:
-   - Stateless JWT tokens with roles: `ROLE_USER` and `ROLE_ADMIN`.
-   - Method security: `@PreAuthorize("hasRole('ADMIN')")`.
-
-7. **Executive Admin Console & Analytics**:
-   - Real-time KPI cards (Total Users, Active Trains, Confirmed Bookings, Gross Revenue).
-   - Visual 7-day bookings and revenue trend chart.
-   - Train occupancy fleet monitoring (e.g. 92% Deccan Express, 87% Pragati Express).
-   - Class revenue breakdown, train schedule manager, and passenger audit.
+> **Disclaimer & Scope:** RailGo is an independently operated demonstration/staging railway reservation application using synthetic schedules, fares, and sandbox payment simulation. It is not an official Indian Railways / IRCTC booking service. Do not deploy publicly until security hardening phases in `implementation_plan.md` are completed.
 
 ---
 
-## 🏗️ Architecture & Database Schema
+## Architecture & Database Schema
 
-```
-User (id, name, email, mobile, password, role)
- └── Booking (id, pnr, schedule, fromStation, toStation, date, baseFare, reservationFee, gst, totalAmount, status)
-       ├── Passenger (id, name, age, gender, coach, seatNumber, berthType)
-       ├── SeatInventory (id, schedule, seat, status: AVAILABLE/LOCKED/BOOKED, lockedUntil)
-       └── Payment (id, transactionId, amount, method, status)
+- **Backend (`backend/`)**: Spring Boot 3.3.4 layered monolith (`controller`, `service`, `repository`, `entity`, `dto`, `security`, `config`), Flyway schema migrations (`src/main/resources/db/migration/`), and OpenPDF ticket rendering.
+- **Frontend (`frontend/`)**: React 18 SPA bundled with Vite, Tailwind CSS, Axios, and React Router.
+- **Core Tables**: `users`, `stations`, `trains`, `train_stops`, `coaches`, `seats`, `train_schedules`, `seat_inventories`, `bookings`, `passengers`, `payments`, `notifications`.
 
-Station (id, code, name, city, state)
-Train (id, trainNumber, trainName, type, source, destination, departure, arrival, distance)
- ├── TrainStop (id, train, station, stopNumber, arrivalTime, departureTime, distanceKm, haltMinutes)
- └── Coach (id, train, coachNumber, coachType, totalSeats)
-       └── Seat (id, coach, seatNumber, seatType)
-```
+For full audit details, endpoint inventory, and phase tracking, see:
+- [`docs/baseline-audit.md`](docs/baseline-audit.md)
+- [`docs/api-docs.md`](docs/api-docs.md)
+- [`docs/phase-status.md`](docs/phase-status.md)
+- [`docs/test-matrix.md`](docs/test-matrix.md)
 
 ---
 
-## 🚀 Quick Start Guide
+## Prerequisites
 
-### Prerequisites
-- Java 21+
-- Apache Maven 3.9+
-- Node.js 18+ and npm 9+
-- MySQL 8.0 (Optional: Application defaults to in-memory H2 with pre-seeded data for instant out-of-the-box evaluation)
+- **Java**: JDK 21+ (Maven build targets Java 21)
+- **Maven**: Apache Maven 3.9+
+- **Node.js / npm**: Node 18+ and npm 9+
+- **MySQL**: MySQL 8.0 (local install or Docker container)
 
-### 1. Backend Setup (Spring Boot)
+---
+
+## Environment Configuration & Profiles
+
+Never commit real `.env` files, signing keys, or credentials. Templates are provided in:
+- Root: [`.env.example`](.env.example)
+- Backend: [`backend/.env.example`](backend/.env.example)
+- Frontend: [`frontend/.env.example`](frontend/.env.example)
+
+### Spring Boot Profiles
+| Profile | Database | Hibernate `ddl-auto` | Flyway | Swagger / H2 Console | Purpose |
+|---|---|---|---|---|---|
+| `dev` (default) | MySQL 8.0 | `validate` | Enabled (`baseline-on-migrate: false`) | Swagger ON / H2 OFF | Local development |
+| `test` | H2 in-memory (`MODE=MySQL`) | `create-drop` | Disabled | Both OFF | Automated unit/MockMvc tests |
+| `prod` | MySQL 8.0 (`useSSL=true&requireSSL=true`) | `validate` | Enabled (`baseline-on-migrate: false`) | Both OFF | Production (fail-fast guards active) |
+
+### `.env` Loading Behavior (`spring-dotenv`)
+The backend uses `me.paulschwarz:spring-dotenv`, which loads `.env` from the **process working directory**:
+- Running from `backend/` (`cd backend && mvn spring-boot:run`) loads `backend/.env`.
+- Running from repository root (`java -jar backend/target/railgo-backend-1.0.0.jar`) loads `./.env` (or uses explicit OS/container environment variables).
+- IDE run configurations must either set the working directory to `backend/` or pass environment variables explicitly.
+
+### Required Variables
+1. Generate a strong Base64 JWT signing key (64 random bytes):
+   - **Unix/macOS:** `openssl rand -base64 64`
+   - **PowerShell:** `[Convert]::ToBase64String((1..64 | ForEach-Object { Get-Random -Maximum 256 }) -as [byte[]])` (or Python `secrets.token_bytes(64)`).
+2. Configure `JWT_SECRET`, `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USERNAME`, `DB_PASSWORD` in your local ignored `backend/.env` (use a least-privilege MySQL user, never `root`).
+3. Optional dev seeding (`APP_SEED_DEMO=true` in `dev` only): creates synthetic stations/trains/schedules idempotently. Demo accounts are created only if `APP_DEMO_ADMIN_EMAIL`/`APP_DEMO_ADMIN_PASSWORD` and `APP_DEMO_USER_EMAIL`/`APP_DEMO_USER_PASSWORD` are set in your local `.env`.
+
+### Production Fail-Fast Guards
+When `SPRING_PROFILES_ACTIVE=prod`, startup fails immediately if:
+- `JWT_SECRET` is missing, shorter than 32 bytes, or matches a previously exposed key.
+- `APP_SEED_DEMO=true`, `APP_PAYMENT_MODE=mock` (or blank), `spring.h2.console.enabled=true`, or Swagger/OpenAPI is enabled.
+- `APP_CORS_ALLOWED_ORIGINS` is blank or contains `*`.
+- `DB_USERNAME` is `root`.
+
+---
+
+## Database Setup & Flyway Migrations
+
+- **Fresh MySQL database:** Start the backend with `SPRING_PROFILES_ACTIVE=dev`. Flyway automatically runs `V1__baseline_schema.sql` and Hibernate validates the schema (`ddl-auto: validate`).
+- **Existing pre-Flyway database (already populated by Hibernate):**
+  1. **Back up the database first** (`mysqldump`).
+  2. Run a single explicit baseline startup (never leave `baseline-on-migrate=true` in config):
+     ```bash
+     cd backend
+     mvn spring-boot:run -Dspring-boot.run.arguments="--spring.flyway.baseline-on-migrate=true --spring.flyway.baseline-version=1"
+     ```
+  3. Stop and restart normally (`mvn spring-boot:run`) with `baseline-on-migrate=false`.
+
+---
+
+## Quick Start
+
+### 1. Backend
 ```bash
 cd backend
-
-# Run with in-memory H2 profile (zero DB setup required):
+cp .env.example .env   # Populate DB_* and generated JWT_SECRET
 mvn spring-boot:run
-
-# Or run with MySQL profile:
-mvn spring-boot:run -Dspring-boot.run.profiles=mysql
 ```
-* Backend starts at `http://localhost:8080`.
-* Swagger OpenAPI Docs: `http://localhost:8080/swagger-ui.html`.
-* H2 Database Console: `http://localhost:8080/h2-console` (JDBC URL: `jdbc:h2:mem:railgodb`).
+- API Base: `http://localhost:8080/api`
+- Swagger UI (`dev` profile only): `http://localhost:8080/swagger-ui.html`
 
-### 2. Frontend Setup (React + Vite + Tailwind CSS)
+### 2. Frontend
 ```bash
 cd frontend
-npm install
+npm ci
 npm run dev
 ```
-* Frontend starts at `http://localhost:5173`.
+- Frontend Dev Server: `http://localhost:5173` (proxies `/api` to `http://localhost:8080`)
 
 ---
 
-## 🔑 Demo Accounts (Pre-Seeded)
+## Testing & Verification
 
-| Role | Email | Password | Access |
-| :--- | :--- | :--- | :--- |
-| **Demo Passenger** | `user@railgo.com` | `user123` | Search, Seat Selection, Bookings, PNR, PDF Tickets, Profile |
-| **Demo Admin** | `admin@railgo.com` | `admin123` | Executive Dashboard, Revenue Analytics, Fleet, Stations, Users |
-
-*(Quick 1-click buttons are also provided on the `/login` page for fast sign-in)*
-
----
-
-## 📡 REST API Summary
-
-### Authentication
-- `POST /api/auth/register` — Register passenger account
-- `POST /api/auth/login` — Sign in and receive JWT token
-- `POST /api/auth/refresh` — Refresh expired token
-- `GET /api/auth/me` — Current user info
-
-### Trains & Schedules
-- `GET /api/trains/search?from=CSMT&to=PUNE&date=2026-09-25&class=3A` — Multi-stop train search
-- `GET /api/trains/{id}` — Full itinerary, stops schedule, and coach manifests
-- `GET /api/trains/schedule/{scheduleId}/seats` — Real-time coach seat map & availability
-
-### Bookings & Concurrency
-- `POST /api/bookings/lock-seats` — Temporarily lock berths for 5 minutes
-- `POST /api/bookings` — Create and confirm booking with payment
-- `GET /api/bookings/pnr/{pnr}` — Look up booking by PNR
-- `GET /api/bookings/my-bookings` — List authenticated user's trip history
-- `POST /api/bookings/{pnr}/cancel` — Cancel booking with instant refund calculation
-- `GET /api/bookings/{pnr}/ticket-pdf` — Download official E-ticket reservation slip
-
-### Admin Operations
-- `GET /api/admin/dashboard` — Platform KPIs, trend metrics, occupancy rates
-- `GET /api/admin/bookings` — Audit all platform reservations
-- `GET /api/admin/trains` — Fleet inventory & status toggles
-- `GET /api/admin/users` — Passenger directory
-
----
-
-## 🧪 Testing Suite
-Run unit and integration tests:
+### Backend Tests
 ```bash
 cd backend
 mvn test
 ```
-- Tests distance-based base fare computation.
-- Tests 5% GST computation on AC classes vs non-AC classes.
-- Tests cancellation refund algorithms across different classes.
+Runs unit tests (`FareServiceTest`) and configuration/security boundary tests (`ConfigurationSecurityTest` under the `test` profile).
+
+### Frontend Build
+```bash
+cd frontend
+npm ci
+npm run build
+```
+
+### Secret Scanning
+Run a secret scanner locally on working changes and repository history before committing:
+```bash
+# Example with Gitleaks (via Docker or local binary)
+gitleaks detect --source . --verbose
+```
+Verify ignored env paths with:
+```bash
+git check-ignore -v .env backend/.env frontend/.env
+```

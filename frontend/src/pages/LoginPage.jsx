@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { Button } from '../components/common/Button';
-import { Train, Lock, Mail, AlertCircle, Sparkles } from 'lucide-react';
+import { Train, Lock, Mail, AlertCircle } from 'lucide-react';
 
 export const LoginPage = () => {
   const navigate = useNavigate();
@@ -32,16 +32,6 @@ export const LoginPage = () => {
     } finally {
       setLoading(false);
     }
-  };
-
-  const fillDemoUser = () => {
-    setEmail('user@railgo.com');
-    setPassword('user123');
-  };
-
-  const fillDemoAdmin = () => {
-    setEmail('admin@railgo.com');
-    setPassword('admin123');
   };
 
   return (
@@ -99,30 +89,6 @@ export const LoginPage = () => {
             Sign In
           </Button>
         </form>
-
-        {/* Quick Demo Logins */}
-        <div className="pt-2 border-t border-slate-100">
-          <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400 text-center mb-2 flex items-center justify-center gap-1">
-            <Sparkles className="w-3 h-3 text-amber-500" />
-            Quick Demo Credentials
-          </p>
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={fillDemoUser}
-              className="px-3 py-2 text-xs font-semibold rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors text-center"
-            >
-              Demo Passenger
-            </button>
-            <button
-              type="button"
-              onClick={fillDemoAdmin}
-              className="px-3 py-2 text-xs font-semibold rounded-xl bg-purple-50 hover:bg-purple-100 text-purple-700 transition-colors text-center"
-            >
-              Demo Admin
-            </button>
-          </div>
-        </div>
 
         {/* Footer */}
         <p className="text-center text-xs text-slate-500">

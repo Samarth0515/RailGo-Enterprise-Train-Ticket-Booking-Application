@@ -1,23 +1,14 @@
 server:
-  port: 8080
+  port: ${SERVER_PORT:8080}
 
 spring:
   application:
     name: railgo-backend
 
   profiles:
-    active: mysql
-
-  datasource:
-    url: jdbc:mysql://${DB_HOST}:${DB_PORT}/${DB_NAME}?createDatabaseIfNotExist=true&useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true
-    driver-class-name: com.mysql.cj.jdbc.Driver
-    username: ${DB_USERNAME}
-    password: ${DB_PASSWORD}
+    active: ${SPRING_PROFILES_ACTIVE:dev}
 
   jpa:
-    database-platform: org.hibernate.dialect.MySQLDialect
-    hibernate:
-      ddl-auto: update
     show-sql: false
     properties:
       hibernate:
@@ -25,9 +16,22 @@ spring:
 
 app:
   jwt:
-    secret: 404E635266A556A586E3272357538782F413F4428472B4B6250645367566B5970
-    expiration-ms: 86400000
-    refresh-expiration-ms: 604800000
+    secret: ${JWT_SECRET}
+    expiration-ms: ${JWT_ACCESS_EXPIRATION_MS:900000}
+    refresh-expiration-ms: ${JWT_REFRESH_EXPIRATION_MS:604800000}
+
+  cors:
+    allowed-origins: ${APP_CORS_ALLOWED_ORIGINS:http://localhost:5173}
+
+  seed:
+    demo: ${APP_SEED_DEMO:false}
+    admin-email: ${APP_DEMO_ADMIN_EMAIL:}
+    admin-password: ${APP_DEMO_ADMIN_PASSWORD:}
+    user-email: ${APP_DEMO_USER_EMAIL:}
+    user-password: ${APP_DEMO_USER_PASSWORD:}
+
+  payment:
+    mode: ${APP_PAYMENT_MODE:mock}
 
   booking:
     seat-lock-timeout-minutes: 5
@@ -38,7 +42,9 @@ app:
 springdoc:
   api-docs:
     path: /api-docs
+    enabled: false
   swagger-ui:
     path: /swagger-ui.html
+    enabled: false
     operations-sorter: method
     tags-sorter: alpha
