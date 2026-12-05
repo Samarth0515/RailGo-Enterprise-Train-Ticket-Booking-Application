@@ -1,10 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { adminService } from '../../services/adminService';
-import { bookingService } from '../../services/bookingService';
 import { AdminLayout } from '../../components/layout/AdminLayout';
 import { Badge } from '../../components/common/Badge';
-import { Button } from '../../components/common/Button';
-import { Download, Search, Ticket } from 'lucide-react';
+import { Download, Search } from 'lucide-react';
 
 export const AdminBookingsPage = () => {
   const [bookings, setBookings] = useState([]);
@@ -20,8 +18,8 @@ export const AdminBookingsPage = () => {
 
   const handleDownloadPdf = async (pnr) => {
     try {
-      await bookingService.downloadTicketPdf(pnr);
-    } catch (err) {
+      await adminService.downloadBookingPdf(pnr);
+    } catch {
       alert('Failed to download PDF.');
     }
   };

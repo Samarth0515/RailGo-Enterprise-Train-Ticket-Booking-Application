@@ -1,5 +1,5 @@
 import React from 'react';
-import { Routes, Route, Navigate } from 'react-router-dom';
+import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { MainLayout } from './components/layout/MainLayout';
 import { Home } from './pages/Home';
 import { SearchResultsPage } from './pages/SearchResultsPage';
@@ -21,8 +21,11 @@ import { useAuth } from './context/AuthContext';
 // Protected route wrapper for authenticated users
 const ProtectedRoute = ({ children }) => {
   const { isAuthenticated, loading } = useAuth();
+  const location = useLocation();
   if (loading) return null;
-  return isAuthenticated ? children : <Navigate to="/login" replace />;
+  return isAuthenticated
+    ? children
+    : <Navigate to={`/login?redirect=${encodeURIComponent(location.pathname + location.search)}`} replace />;
 };
 
 // Admin route wrapper
@@ -85,17 +88,21 @@ export default function App() {
       <Route
         path="/booking/confirmation/:pnr"
         element={
-          <MainLayout>
-            <BookingConfirmationPage />
-          </MainLayout>
+          <ProtectedRoute>
+            <MainLayout>
+              <BookingConfirmationPage />
+            </MainLayout>
+          </ProtectedRoute>
         }
       />
       <Route
         path="/my-bookings"
         element={
-          <MainLayout>
-            <MyBookingsPage />
-          </MainLayout>
+          <ProtectedRoute>
+            <MainLayout>
+              <MyBookingsPage />
+            </MainLayout>
+          </ProtectedRoute>
         }
       />
       <Route

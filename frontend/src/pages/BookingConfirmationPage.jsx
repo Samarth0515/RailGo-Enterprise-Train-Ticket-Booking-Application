@@ -1,45 +1,78 @@
 import React, { useEffect, useState } from 'react';
-import { useParams, useLocation, useNavigate, Link } from 'react-router-dom';
+import { useParams, useLocation, Link } from 'react-router-dom';
 import { bookingService } from '../services/bookingService';
 import { useBooking } from '../context/BookingContext';
+import { useAuth } from '../context/AuthContext';
 import { Button } from '../components/common/Button';
 import { BookingStepIndicator } from '../components/booking/BookingStepIndicator';
-import { CheckCircle2, Download, Ticket, ArrowRight, Train, Printer, QrCode } from 'lucide-react';
+import { CheckCircle2, Download, ArrowRight, Printer, QrCode } from 'lucide-react';
 import confetti from 'canvas-confetti';
 
 export const BookingConfirmationPage = () => {
   const { pnr } = useParams();
   const location = useLocation();
-  const navigate = useNavigate();
   const { clearBooking } = useBooking();
+  const { user } = useAuth();
+  const currentUserId = user?.id ?? null;
 
   const [booking, setBooking] = useState(location.state?.booking || null);
-  const [loading, setLoading] = useState(!booking);
+  const [loading, setLoading] = useState(!location.state?.booking);
   const [downloading, setDownloading] = useState(false);
 
   useEffect(() => {
-    // Clear booking state so any subsequent bookings start with 0 seats
     clearBooking();
+  }, []);
 
-    // Fire celebratory confetti on mount
-    try {
-      confetti({
-        particleCount: 80,
-        spread: 70,
-        origin: { y: 0.6 },
+  useEffect(() => {
+    if (booking?.pnr === pnr) {
+      try {
+        confetti({
+          particleCount: 80,
+          spread: 70,
+          origin: { y: 0.6 },
+        });
+      } catch {
+        // ignore
+      }
+    }
+  }, [booking?.pnr, pnr]);
+
+  useEffect(() => {
+    if (!currentUserId || !pnr) {
+      setBooking(null);
+      setLoading(false);
+      return undefined;
+    }
+
+    if (location.state?.booking?.pnr === pnr) {
+      setBooking(location.state.booking);
+      setLoading(false);
+      return undefined;
+    }
+
+    const controller = new AbortController();
+    setBooking(null);
+    setLoading(true);
+    bookingService
+      .getBookingByPnr(pnr, { signal: controller.signal })
+      .then((data) => {
+        if (!controller.signal.aborted) {
+          setBooking(data);
+        }
+      })
+      .catch((err) => {
+        if (err.name !== 'CanceledError' && err.code !== 'ERR_CANCELED') {
+          setBooking(null);
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
       });
-    } catch (e) {
-      // ignore
-    }
 
-    if (!booking && pnr) {
-      setLoading(true);
-      bookingService.getBookingByPnr(pnr)
-        .then((data) => setBooking(data))
-        .catch((err) => console.error('Error fetching confirmed booking:', err))
-        .finally(() => setLoading(false));
-    }
-  }, [pnr, booking]);
+    return () => controller.abort();
+  }, [pnr, currentUserId, location.state]);
 
   const handleDownloadPdf = async () => {
     if (!booking?.pnr) return;

@@ -231,10 +231,27 @@ public class BookingService {
     }
 
     @Transactional(readOnly = true)
-    public BookingDto.BookingResponse getBookingByPnr(String pnr) {
+    public BookingDto.BookingResponse getUserBookingByPnr(String pnr, Long userId) {
+        Booking booking = bookingRepository.findByPnrAndUserId(pnr, userId)
+                .orElseThrow(() -> new ResourceNotFoundException("Booking not found with PNR: " + pnr));
+        return toBookingResponse(booking);
+    }
+
+    @Transactional(readOnly = true)
+    public List<BookingDto.BookingResponse> getAllBookingsForAdmin() {
+        return bookingRepository.findAllByOrderByBookingDateDesc().stream()
+                .map(this::toBookingResponse)
+                .collect(Collectors.toList());
+    }
+
+    @Transactional(readOnly = true)
+    public BookingDto.BookingResponse getAdminBookingByPnr(String pnr) {
         Booking booking = bookingRepository.findByPnr(pnr)
                 .orElseThrow(() -> new ResourceNotFoundException("Booking not found with PNR: " + pnr));
+        return toBookingResponse(booking);
+    }
 
+    private BookingDto.BookingResponse toBookingResponse(Booking booking) {
         TrainStop fromStop = trainStopRepository.findByTrainAndStation(booking.getTrainSchedule().getTrain(), booking.getFromStation()).orElse(null);
         TrainStop toStop = trainStopRepository.findByTrainAndStation(booking.getTrainSchedule().getTrain(), booking.getToStation()).orElse(null);
         List<Payment> payments = paymentRepository.findByBooking(booking);
@@ -252,26 +269,27 @@ public class BookingService {
                 .orElseThrow(() -> new ResourceNotFoundException("User not found with id: " + userId));
 
         List<Booking> bookings = bookingRepository.findByUserOrderByBookingDateDesc(user);
-        return bookings.stream().map(b -> {
-            TrainStop fromStop = trainStopRepository.findByTrainAndStation(b.getTrainSchedule().getTrain(), b.getFromStation()).orElse(null);
-            TrainStop toStop = trainStopRepository.findByTrainAndStation(b.getTrainSchedule().getTrain(), b.getToStation()).orElse(null);
-            List<Payment> payments = paymentRepository.findByBooking(b);
-            Payment latestPayment = payments.isEmpty() ? null : payments.get(payments.size() - 1);
-
-            String depTime = fromStop != null ? fromStop.getDepartureTime() : b.getTrainSchedule().getTrain().getDepartureTime();
-            String arrTime = toStop != null ? toStop.getArrivalTime() : b.getTrainSchedule().getTrain().getArrivalTime();
-            return mapBookingToResponse(b, depTime, arrTime, latestPayment);
-        }).collect(Collectors.toList());
+        return bookings.stream()
+                .map(this::toBookingResponse)
+                .collect(Collectors.toList());
     }
 
     @Transactional
-    public BookingDto.CancelBookingResponse cancelBooking(String pnr, Long userId, boolean isAdmin) {
+    public BookingDto.CancelBookingResponse cancelUserBooking(String pnr, Long userId) {
+        Booking booking = bookingRepository.findByPnrAndUserId(pnr, userId)
+                .orElseThrow(() -> new ResourceNotFoundException("Booking not found with PNR: " + pnr));
+        return performCancellation(booking, pnr);
+    }
+
+    @Transactional
+    public BookingDto.CancelBookingResponse cancelBookingAsAdmin(String pnr, Long adminUserId) {
         Booking booking = bookingRepository.findByPnr(pnr)
                 .orElseThrow(() -> new ResourceNotFoundException("Booking not found with PNR: " + pnr));
+        log.info("Admin userId={} initiated cancellation for booking PNR={}", adminUserId, pnr);
+        return performCancellation(booking, pnr);
+    }
 
-        if (!isAdmin && !booking.getUser().getId().equals(userId)) {
-            throw new BadRequestException("You are not authorized to cancel this booking");
-        }
+    private BookingDto.CancelBookingResponse performCancellation(Booking booking, String pnr) {
 
         if (booking.getStatus() == BookingStatus.CANCELLED) {
             throw new BadRequestException("Booking with PNR " + pnr + " is already cancelled");

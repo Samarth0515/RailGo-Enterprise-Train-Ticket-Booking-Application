@@ -5,6 +5,7 @@ import lombok.Getter;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.userdetails.UserDetails;
+
 import java.util.Collection;
 import java.util.List;
 
@@ -15,6 +16,8 @@ public class CustomUserDetails implements UserDetails {
     private final String email;
     private final String password;
     private final String name;
+    private final boolean enabled;
+    private final long tokenVersion;
     private final Collection<? extends GrantedAuthority> authorities;
 
     public CustomUserDetails(User user) {
@@ -22,6 +25,8 @@ public class CustomUserDetails implements UserDetails {
         this.email = user.getEmail();
         this.password = user.getPassword();
         this.name = user.getName();
+        this.enabled = Boolean.TRUE.equals(user.getEnabled());
+        this.tokenVersion = user.getTokenVersion() != null ? user.getTokenVersion() : 0L;
         this.authorities = List.of(new SimpleGrantedAuthority(user.getRole().name()));
     }
 
@@ -57,6 +62,6 @@ public class CustomUserDetails implements UserDetails {
 
     @Override
     public boolean isEnabled() {
-        return true;
+        return enabled;
     }
 }

@@ -50,8 +50,17 @@ export const PassengerDetailsPage = () => {
     ];
   });
 
-  const [contactMobile, setContactMobile] = useState(user?.mobile || '9890123456');
-  const [contactEmail, setContactEmail] = useState(user?.email || 'passenger@railgo.com');
+  const [contactMobile, setContactMobile] = useState(user?.mobile || '');
+  const [contactEmail, setContactEmail] = useState(user?.email || '');
+
+  useEffect(() => {
+    if (user?.mobile && !contactMobile) {
+      setContactMobile(user.mobile);
+    }
+    if (user?.email && !contactEmail) {
+      setContactEmail(user.email);
+    }
+  }, [user?.mobile, user?.email]);
 
   useEffect(() => {
     if (!bookingState.scheduleId) {

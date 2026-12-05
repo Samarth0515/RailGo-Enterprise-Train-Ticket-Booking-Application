@@ -1,138 +1,98 @@
 package com.railgo.controller;
 
 import com.railgo.dto.AuthDto;
-import com.railgo.entity.Role;
-import com.railgo.entity.User;
-import com.railgo.exception.BadRequestException;
-import com.railgo.repository.UserRepository;
 import com.railgo.security.CustomUserDetails;
+import com.railgo.security.JwtAuthenticationFilter;
 import com.railgo.security.JwtTokenProvider;
+import com.railgo.service.AuthService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.Cookie;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.ResponseCookie;
 import org.springframework.http.ResponseEntity;
-import org.springframework.security.authentication.AuthenticationManager;
-import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
-import org.springframework.security.core.Authentication;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
-import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.*;
 
-import java.time.LocalDate;
-import java.util.List;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.time.Duration;
+import java.util.Map;
+import java.util.UUID;
 
 @RestController
 @RequestMapping("/api/auth")
 @RequiredArgsConstructor
-@Tag(name = "Authentication", description = "Endpoints for user registration, login, and token management")
+@Tag(name = "Authentication", description = "Endpoints for passenger registration, login, CSRF, and token lifecycle")
 public class AuthController {
 
-    private final AuthenticationManager authenticationManager;
-    private final UserRepository userRepository;
-    private final PasswordEncoder passwordEncoder;
+    public static final String REFRESH_COOKIE_NAME = "railgo_refresh_token";
+    public static final String CSRF_COOKIE_NAME = "XSRF-TOKEN";
+    public static final String CSRF_HEADER_NAME = "X-XSRF-TOKEN";
+
+    private final AuthService authService;
     private final JwtTokenProvider tokenProvider;
+
+    @Value("${app.auth.cookie-secure:false}")
+    private boolean cookieSecure;
+
+    @GetMapping("/csrf")
+    @Operation(summary = "Issue double-submit CSRF cookie for cookie-authenticated auth endpoints")
+    public ResponseEntity<Map<String, String>> csrf(HttpServletRequest request, HttpServletResponse response) {
+        String existing = extractCookie(request, CSRF_COOKIE_NAME);
+        String token = StringUtils.hasText(existing) ? existing : UUID.randomUUID().toString();
+        addCsrfCookie(response, token);
+        return ResponseEntity.ok(Map.of("headerName", CSRF_HEADER_NAME));
+    }
 
     @PostMapping("/register")
     @Operation(summary = "Register a new passenger account")
-    public ResponseEntity<AuthDto.AuthResponse> register(@Valid @RequestBody AuthDto.RegisterRequest request) {
-        if (userRepository.existsByEmail(request.getEmail())) {
-            throw new BadRequestException("Email " + request.getEmail() + " is already registered");
-        }
-        if (userRepository.existsByMobile(request.getMobile())) {
-            throw new BadRequestException("Mobile number " + request.getMobile() + " is already registered");
-        }
-
-        LocalDate dob = null;
-        if (request.getDateOfBirth() != null && !request.getDateOfBirth().trim().isEmpty()) {
-            try {
-                dob = LocalDate.parse(request.getDateOfBirth());
-            } catch (Exception ignored) {}
-        }
-
-        User user = User.builder()
-                .name(request.getName().trim())
-                .email(request.getEmail().toLowerCase().trim())
-                .mobile(request.getMobile().trim())
-                .password(passwordEncoder.encode(request.getPassword()))
-                .dateOfBirth(dob)
-                .gender(request.getGender())
-                .address(request.getAddress())
-                .role(Role.ROLE_USER)
-                .build();
-
-        User saved = userRepository.save(user);
-
-        Authentication auth = authenticationManager.authenticate(
-                new UsernamePasswordAuthenticationToken(request.getEmail().toLowerCase().trim(), request.getPassword())
-        );
-
-        String token = tokenProvider.generateToken(auth);
-        String refreshToken = tokenProvider.generateRefreshToken(auth);
-
-        return ResponseEntity.ok(AuthDto.AuthResponse.builder()
-                .token(token)
-                .refreshToken(refreshToken)
-                .id(saved.getId())
-                .name(saved.getName())
-                .email(saved.getEmail())
-                .mobile(saved.getMobile())
-                .role(saved.getRole().name())
-                .build());
+    public ResponseEntity<AuthDto.AuthResponse> register(
+            @Valid @RequestBody AuthDto.RegisterRequest request,
+            HttpServletResponse response) {
+        AuthService.AuthResult result = authService.register(request);
+        setAuthCookies(response, result.refreshToken());
+        return ResponseEntity.ok(result.response());
     }
 
     @PostMapping("/login")
-    @Operation(summary = "Authenticate user credentials and obtain JWT")
-    public ResponseEntity<AuthDto.AuthResponse> login(@Valid @RequestBody AuthDto.LoginRequest request) {
-        Authentication auth = authenticationManager.authenticate(
-                new UsernamePasswordAuthenticationToken(request.getEmail().toLowerCase().trim(), request.getPassword())
-        );
-
-        CustomUserDetails userPrincipal = (CustomUserDetails) auth.getPrincipal();
-        User user = userRepository.findById(userPrincipal.getId())
-                .orElseThrow(() -> new BadRequestException("User not found"));
-
-        String token = tokenProvider.generateToken(auth);
-        String refreshToken = tokenProvider.generateRefreshToken(auth);
-
-        return ResponseEntity.ok(AuthDto.AuthResponse.builder()
-                .token(token)
-                .refreshToken(refreshToken)
-                .id(user.getId())
-                .name(user.getName())
-                .email(user.getEmail())
-                .mobile(user.getMobile())
-                .role(user.getRole().name())
-                .build());
+    @Operation(summary = "Authenticate user credentials and establish session")
+    public ResponseEntity<AuthDto.AuthResponse> login(
+            @Valid @RequestBody AuthDto.LoginRequest request,
+            HttpServletResponse response) {
+        AuthService.AuthResult result = authService.login(request);
+        setAuthCookies(response, result.refreshToken());
+        return ResponseEntity.ok(result.response());
     }
 
     @PostMapping("/refresh")
-    @Operation(summary = "Refresh an access token using a valid refresh token")
-    public ResponseEntity<AuthDto.AuthResponse> refresh(@Valid @RequestBody AuthDto.RefreshTokenRequest request) {
-        if (!tokenProvider.validateToken(request.getRefreshToken())) {
-            throw new BadRequestException("Invalid or expired refresh token");
-        }
+    @Operation(summary = "Rotate HttpOnly refresh cookie and issue a fresh short-lived access token")
+    public ResponseEntity<AuthDto.AuthResponse> refresh(
+            HttpServletRequest request,
+            HttpServletResponse response) {
+        verifyCsrf(request);
+        String refreshToken = extractCookie(request, REFRESH_COOKIE_NAME);
+        AuthService.AuthResult result = authService.refresh(refreshToken);
+        setAuthCookies(response, result.refreshToken());
+        return ResponseEntity.ok(result.response());
+    }
 
-        String username = tokenProvider.getUsernameFromJwt(request.getRefreshToken());
-        User user = userRepository.findByEmail(username)
-                .orElseThrow(() -> new BadRequestException("User not found"));
-
-        String newToken = tokenProvider.generateTokenFromUsername(
-                user.getEmail(),
-                user.getId(),
-                List.of(user.getRole().name()),
-                86400000L
-        );
-
-        return ResponseEntity.ok(AuthDto.AuthResponse.builder()
-                .token(newToken)
-                .refreshToken(request.getRefreshToken())
-                .id(user.getId())
-                .name(user.getName())
-                .email(user.getEmail())
-                .mobile(user.getMobile())
-                .role(user.getRole().name())
-                .build());
+    @PostMapping("/logout")
+    @Operation(summary = "Revoke current session family and clear auth cookies")
+    public ResponseEntity<Void> logout(HttpServletRequest request, HttpServletResponse response) {
+        verifyCsrf(request);
+        String refreshToken = extractCookie(request, REFRESH_COOKIE_NAME);
+        String accessFamilyId = (String) request.getAttribute(JwtAuthenticationFilter.ATTR_SESSION_FAMILY_ID);
+        authService.logout(refreshToken, accessFamilyId);
+        clearRefreshCookie(response);
+        return ResponseEntity.noContent().build();
     }
 
     @GetMapping("/me")
@@ -141,15 +101,68 @@ public class AuthController {
         if (userDetails == null) {
             return ResponseEntity.status(401).build();
         }
-        User user = userRepository.findById(userDetails.getId())
-                .orElseThrow(() -> new BadRequestException("User not found"));
+        return ResponseEntity.ok(authService.getCurrentUser(userDetails.getId()));
+    }
 
-        return ResponseEntity.ok(AuthDto.AuthResponse.builder()
-                .id(user.getId())
-                .name(user.getName())
-                .email(user.getEmail())
-                .mobile(user.getMobile())
-                .role(user.getRole().name())
-                .build());
+    private void verifyCsrf(HttpServletRequest request) {
+        String cookieToken = extractCookie(request, CSRF_COOKIE_NAME);
+        String headerToken = request.getHeader(CSRF_HEADER_NAME);
+        if (!StringUtils.hasText(cookieToken) || !StringUtils.hasText(headerToken)) {
+            throw new AccessDeniedException("Missing CSRF token");
+        }
+        boolean matches = MessageDigest.isEqual(
+                cookieToken.getBytes(StandardCharsets.UTF_8),
+                headerToken.getBytes(StandardCharsets.UTF_8)
+        );
+        if (!matches) {
+            throw new AccessDeniedException("Invalid CSRF token");
+        }
+    }
+
+    private void setAuthCookies(HttpServletResponse response, String refreshToken) {
+        ResponseCookie refreshCookie = ResponseCookie.from(REFRESH_COOKIE_NAME, refreshToken)
+                .httpOnly(true)
+                .secure(cookieSecure)
+                .path("/api/auth")
+                .sameSite("Lax")
+                .maxAge(Duration.ofMillis(tokenProvider.getRefreshExpirationMs()))
+                .build();
+        response.addHeader(HttpHeaders.SET_COOKIE, refreshCookie.toString());
+        addCsrfCookie(response, UUID.randomUUID().toString());
+    }
+
+    private void addCsrfCookie(HttpServletResponse response, String token) {
+        ResponseCookie csrfCookie = ResponseCookie.from(CSRF_COOKIE_NAME, token)
+                .httpOnly(false)
+                .secure(cookieSecure)
+                .path("/")
+                .sameSite("Lax")
+                .maxAge(Duration.ofMillis(tokenProvider.getRefreshExpirationMs()))
+                .build();
+        response.addHeader(HttpHeaders.SET_COOKIE, csrfCookie.toString());
+    }
+
+    private void clearRefreshCookie(HttpServletResponse response) {
+        ResponseCookie cleared = ResponseCookie.from(REFRESH_COOKIE_NAME, "")
+                .httpOnly(true)
+                .secure(cookieSecure)
+                .path("/api/auth")
+                .sameSite("Lax")
+                .maxAge(0)
+                .build();
+        response.addHeader(HttpHeaders.SET_COOKIE, cleared.toString());
+    }
+
+    private String extractCookie(HttpServletRequest request, String name) {
+        Cookie[] cookies = request.getCookies();
+        if (cookies == null) {
+            return null;
+        }
+        for (Cookie cookie : cookies) {
+            if (name.equals(cookie.getName())) {
+                return cookie.getValue();
+            }
+        }
+        return null;
     }
 }

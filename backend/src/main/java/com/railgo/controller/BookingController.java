@@ -9,6 +9,7 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -20,7 +21,7 @@ import java.util.List;
 @RestController
 @RequestMapping("/api/bookings")
 @RequiredArgsConstructor
-@Tag(name = "Bookings", description = "Seat locking, ticket reservation, cancellation, and PDF ticket generation")
+@Tag(name = "Bookings", description = "Owner-scoped seat locking, ticket reservation, cancellation, and PDF ticket generation")
 public class BookingController {
 
     private final BookingService bookingService;
@@ -43,9 +44,11 @@ public class BookingController {
     }
 
     @GetMapping("/pnr/{pnr}")
-    @Operation(summary = "Look up booking details and live status by PNR")
-    public ResponseEntity<BookingDto.BookingResponse> getBookingByPnr(@PathVariable String pnr) {
-        return ResponseEntity.ok(bookingService.getBookingByPnr(pnr));
+    @Operation(summary = "Look up authenticated owner's booking details by PNR")
+    public ResponseEntity<BookingDto.BookingResponse> getBookingByPnr(
+            @PathVariable String pnr,
+            @AuthenticationPrincipal CustomUserDetails userDetails) {
+        return ResponseEntity.ok(bookingService.getUserBookingByPnr(pnr, userDetails.getId()));
     }
 
     @GetMapping("/my-bookings")
@@ -56,25 +59,26 @@ public class BookingController {
     }
 
     @PostMapping("/{pnr}/cancel")
-    @Operation(summary = "Cancel an existing confirmed booking and calculate refund")
+    @Operation(summary = "Cancel an owned booking and calculate refund")
     public ResponseEntity<BookingDto.CancelBookingResponse> cancelBooking(
             @PathVariable String pnr,
             @AuthenticationPrincipal CustomUserDetails userDetails) {
-        boolean isAdmin = userDetails.getAuthorities().stream()
-                .anyMatch(a -> a.getAuthority().equals("ROLE_ADMIN"));
-        return ResponseEntity.ok(bookingService.cancelBooking(pnr, userDetails.getId(), isAdmin));
+        return ResponseEntity.ok(bookingService.cancelUserBooking(pnr, userDetails.getId()));
     }
 
     @GetMapping("/{pnr}/ticket-pdf")
-    @Operation(summary = "Download official E-Ticket reservation slip in PDF format")
-    public ResponseEntity<byte[]> downloadTicketPdf(@PathVariable String pnr) {
-        BookingDto.BookingResponse booking = bookingService.getBookingByPnr(pnr);
+    @Operation(summary = "Download official E-Ticket reservation slip in PDF format for owned booking")
+    public ResponseEntity<byte[]> downloadTicketPdf(
+            @PathVariable String pnr,
+            @AuthenticationPrincipal CustomUserDetails userDetails) {
+        BookingDto.BookingResponse booking = bookingService.getUserBookingByPnr(pnr, userDetails.getId());
         byte[] pdfBytes = pdfTicketService.generateTicketPdf(booking);
 
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_PDF);
         headers.setContentDispositionFormData("attachment", "RailGo_Ticket_" + pnr + ".pdf");
         headers.setContentLength(pdfBytes.length);
+        headers.setCacheControl(CacheControl.noStore().cachePrivate());
 
         return ResponseEntity.ok()
                 .headers(headers)

@@ -1,72 +1,94 @@
 import React, { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { bookingService } from '../services/bookingService';
 import { useAuth } from '../context/AuthContext';
 import { Button } from '../components/common/Button';
 import { Badge } from '../components/common/Badge';
 import { Modal } from '../components/common/Modal';
 import { EmptyState } from '../components/common/EmptyState';
-import { 
-  Ticket, 
-  Search, 
-  Download, 
-  XCircle, 
-  Clock, 
-  Train, 
-  Calendar, 
-  AlertTriangle, 
-  ArrowRight 
+import {
+  Ticket,
+  Search,
+  Download,
+  XCircle,
+  Train,
+  AlertTriangle,
+  AlertCircle,
+  X,
 } from 'lucide-react';
-import { Link } from 'react-router-dom';
 
 export const MyBookingsPage = () => {
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, user } = useAuth();
+  const navigate = useNavigate();
+  const currentUserId = user?.id ?? null;
+
   const [bookings, setBookings] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState('ALL'); // ALL, UPCOMING, CANCELLED
+  const [activeTab, setActiveTab] = useState('ALL');
   const [searchPnr, setSearchPnr] = useState('');
   const [pnrSearchLoading, setPnrSearchLoading] = useState(false);
+  const [pnrLookupResult, setPnrLookupResult] = useState(null);
+  const [pnrLookupError, setPnrLookupError] = useState('');
+  const [actionError, setActionError] = useState('');
 
-  // Cancellation Modal State
   const [cancelModalOpen, setCancelModalOpen] = useState(false);
   const [selectedBookingForCancel, setSelectedBookingForCancel] = useState(null);
   const [cancelling, setCancelling] = useState(false);
   const [cancelResult, setCancelResult] = useState(null);
 
   useEffect(() => {
-    if (isAuthenticated) {
-      fetchBookings();
-    } else {
-      setLoading(false);
-    }
-  }, [isAuthenticated]);
+    setBookings([]);
+    setPnrLookupResult(null);
+    setPnrLookupError('');
+    setSearchPnr('');
+    setActionError('');
+    setSelectedBookingForCancel(null);
+    setCancelResult(null);
+    setCancelModalOpen(false);
 
-  const fetchBookings = async () => {
-    setLoading(true);
-    try {
-      const data = await bookingService.getMyBookings();
-      setBookings(data || []);
-    } catch (err) {
-      console.error('Error loading bookings:', err);
-    } finally {
+    if (!isAuthenticated || !currentUserId) {
       setLoading(false);
+      return undefined;
     }
-  };
+
+    const controller = new AbortController();
+    setLoading(true);
+
+    bookingService
+      .getMyBookings({ signal: controller.signal })
+      .then((data) => {
+        if (!controller.signal.aborted) {
+          setBookings(data || []);
+        }
+      })
+      .catch((err) => {
+        if (err.name !== 'CanceledError' && err.code !== 'ERR_CANCELED') {
+          console.error('Error loading bookings:', err);
+          setActionError('Could not load your trips at this time.');
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
+      });
+
+    return () => controller.abort();
+  }, [isAuthenticated, currentUserId]);
 
   const handlePnrSearch = async (e) => {
     e.preventDefault();
-    if (!searchPnr.trim()) return;
+    const trimmed = searchPnr.trim();
+    if (!trimmed) return;
 
     setPnrSearchLoading(true);
+    setPnrLookupError('');
+    setPnrLookupResult(null);
     try {
-      const result = await bookingService.getBookingByPnr(searchPnr.trim());
-      // Prepend or show
-      setBookings((prev) => {
-        const filtered = prev.filter((b) => b.pnr !== result.pnr);
-        return [result, ...filtered];
-      });
-      setActiveTab('ALL');
-    } catch (err) {
-      alert('PNR not found or invalid. Please double-check your 10-digit PNR number.');
+      const result = await bookingService.getBookingByPnr(trimmed);
+      setPnrLookupResult(result);
+    } catch {
+      setPnrLookupError('No booking found for this PNR under your account.');
     } finally {
       setPnrSearchLoading(false);
     }
@@ -75,6 +97,7 @@ export const MyBookingsPage = () => {
   const openCancelModal = (booking) => {
     setSelectedBookingForCancel(booking);
     setCancelResult(null);
+    setActionError('');
     setCancelModalOpen(true);
   };
 
@@ -84,26 +107,31 @@ export const MyBookingsPage = () => {
     try {
       const res = await bookingService.cancelBooking(selectedBookingForCancel.pnr);
       setCancelResult(res);
-      // Update local state
-      setBookings((prev) =>
-        prev.map((b) =>
-          b.pnr === selectedBookingForCancel.pnr
-            ? { ...b, status: 'CANCELLED', cancellationRefund: res.refundAmount, cancelledAt: new Date().toISOString() }
-            : b
-        )
-      );
+      const applyCancelled = (b) =>
+        b.pnr === selectedBookingForCancel.pnr
+          ? {
+              ...b,
+              status: 'CANCELLED',
+              cancellationRefund: res.refundAmount,
+              cancelledAt: new Date().toISOString(),
+            }
+          : b;
+      setBookings((prev) => prev.map(applyCancelled));
+      setPnrLookupResult((prev) => (prev ? applyCancelled(prev) : null));
     } catch (err) {
-      alert(err.response?.data?.message || 'Failed to cancel booking.');
+      setActionError(err.response?.data?.message || 'Failed to cancel booking.');
+      setCancelModalOpen(false);
     } finally {
       setCancelling(false);
     }
   };
 
   const handleDownload = async (pnr) => {
+    setActionError('');
     try {
       await bookingService.downloadTicketPdf(pnr);
-    } catch (err) {
-      alert('Could not download PDF ticket at this time.');
+    } catch {
+      setActionError('Could not download PDF ticket at this time.');
     }
   };
 
@@ -115,22 +143,21 @@ export const MyBookingsPage = () => {
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-8">
-      {/* Top Banner & PNR Search */}
+      {/* Top Banner & Owner-Only PNR Lookup */}
       <div className="bg-white rounded-3xl border border-slate-200/90 p-6 sm:p-8 shadow-subtle flex flex-col md:flex-row md:items-center justify-between gap-6">
         <div>
-          <h1 className="text-2xl font-black text-slate-900 tracking-tight">My Trips & PNR Status</h1>
+          <h1 className="text-2xl font-black text-slate-900 tracking-tight">My Trips & PNR Lookup</h1>
           <p className="text-xs sm:text-sm text-slate-500 mt-1">
-            Access your reservation slips, boarding passes, and cancellation requests.
+            Access your own reservation slips, boarding passes, and cancellation requests.
           </p>
         </div>
 
-        {/* PNR Quick Search Input */}
         <form onSubmit={handlePnrSearch} className="flex items-center gap-2 max-w-md w-full">
           <div className="relative flex-1">
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
-              placeholder="Search by 10-digit PNR..."
+              placeholder="Find your 10-digit PNR..."
               value={searchPnr}
               onChange={(e) => setSearchPnr(e.target.value)}
               className="w-full pl-9 pr-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
@@ -147,6 +174,71 @@ export const MyBookingsPage = () => {
           </Button>
         </form>
       </div>
+
+      {actionError && (
+        <div className="p-3.5 bg-rose-50 border border-rose-200 text-rose-800 rounded-2xl text-xs font-semibold flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+          <span>{actionError}</span>
+        </div>
+      )}
+
+      {pnrLookupError && (
+        <div className="p-3.5 bg-amber-50 border border-amber-200 text-amber-800 rounded-2xl text-xs font-semibold flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>{pnrLookupError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setPnrLookupError('')}
+            className="text-amber-700 hover:text-amber-900 p-1"
+            aria-label="Dismiss PNR lookup error"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Isolated Owner PNR Lookup Result (never merged into My Trips list) */}
+      {pnrLookupResult && (
+        <div className="bg-blue-50/70 rounded-3xl border border-blue-200 p-6 shadow-subtle space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] font-black uppercase tracking-wider text-blue-700 bg-blue-100 px-2.5 py-1 rounded-lg">
+                PNR Lookup Result
+              </span>
+              <span className="text-sm font-mono font-bold text-slate-900">{pnrLookupResult.pnr}</span>
+              <Badge variant={pnrLookupResult.status === 'CONFIRMED' ? 'success' : 'danger'} size="sm">
+                {pnrLookupResult.status}
+              </Badge>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPnrLookupResult(null)}
+              className="text-slate-500 hover:text-slate-800 p-1"
+              aria-label="Close PNR lookup result"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-slate-700">
+            <div>
+              <strong>{pnrLookupResult.trainName}</strong> (#{pnrLookupResult.trainNumber}) •{' '}
+              {pnrLookupResult.fromStationCode} → {pnrLookupResult.toStationCode} •{' '}
+              {pnrLookupResult.journeyDate}
+            </div>
+            <Button
+              onClick={() => handleDownload(pnrLookupResult.pnr)}
+              variant="outline"
+              size="sm"
+              icon={Download}
+              className="rounded-xl bg-white"
+            >
+              PDF Ticket
+            </Button>
+          </div>
+        </div>
+      )}
 
       {/* Tabs */}
       <div className="flex items-center gap-2 border-b border-slate-200 pb-2">
@@ -181,7 +273,7 @@ export const MyBookingsPage = () => {
             title="No Bookings Found"
             description="You have no train bookings under this tab. Ready to plan your next journey?"
             actionLabel="Search Trains"
-            onAction={() => window.location.href = '/'}
+            onAction={() => navigate('/')}
           />
         ) : (
           filteredBookings.map((b) => {
@@ -191,7 +283,6 @@ export const MyBookingsPage = () => {
                 key={b.pnr}
                 className="bg-white rounded-3xl border border-slate-200/90 hover:border-blue-300 p-6 shadow-subtle space-y-4 transition-all"
               >
-                {/* Card Header */}
                 <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
                   <div className="flex items-center gap-3">
                     <div className="w-10 h-10 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center font-bold">
@@ -217,7 +308,6 @@ export const MyBookingsPage = () => {
                   </div>
                 </div>
 
-                {/* Timing & Route */}
                 <div className="grid grid-cols-1 sm:grid-cols-3 items-center py-2 gap-4">
                   <div>
                     <span className="text-xl font-black text-slate-900">{b.departureTime}</span>
@@ -239,7 +329,6 @@ export const MyBookingsPage = () => {
                   </div>
                 </div>
 
-                {/* Passenger Berths */}
                 <div className="pt-2 flex flex-wrap items-center gap-2">
                   <span className="text-xs font-bold text-slate-400">Passengers:</span>
                   {b.passengers?.map((p, idx) => (
@@ -253,7 +342,6 @@ export const MyBookingsPage = () => {
                   ))}
                 </div>
 
-                {/* Footer and Actions */}
                 <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs">
                   <div>
                     <span className="text-slate-400">Total Fare:</span>
@@ -335,7 +423,7 @@ export const MyBookingsPage = () => {
               <div>
                 <p className="font-bold">Important Cancellation Notice</p>
                 <p className="mt-1 text-amber-700 leading-relaxed">
-                  Upon cancellation, your seats will be released immediately to waiting passengers. Standard Indian Railways cancellation fee will be deducted and the remaining refund will be processed back to your original payment mode.
+                  Upon cancellation, your seats will be released immediately. Standard cancellation fee will be deducted and the remaining refund will be initiated.
                 </p>
               </div>
             </div>

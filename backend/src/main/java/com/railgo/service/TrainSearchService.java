@@ -194,14 +194,13 @@ public class TrainSearchService {
             List<TrainDto.SeatDetail> seatDetails = seats.stream().map(seat -> {
                 SeatInventory inv = inventoryMap.get(seat.getId());
                 String status = (inv != null) ? inv.getStatus().name() : SeatInventoryStatus.AVAILABLE.name();
-                Long lockedBy = (inv != null) ? inv.getLockedByUserId() : null;
 
                 return TrainDto.SeatDetail.builder()
                         .seatId(seat.getId())
                         .seatNumber(seat.getSeatNumber())
                         .seatType(seat.getSeatType())
                         .status(status)
-                        .lockedByUserId(lockedBy)
+                        .lockedByUserId(null)
                         .build();
             }).collect(Collectors.toList());
 
