@@ -1,29 +1,27 @@
 package com.railgo.controller;
 
 import com.railgo.dto.AdminDto;
+import com.railgo.dto.AdminTrainDto;
 import com.railgo.dto.BookingDto;
+import com.railgo.dto.StationDto;
 import com.railgo.dto.UserDto;
-import com.railgo.entity.Train;
 import com.railgo.entity.TrainStatus;
 import com.railgo.entity.User;
-import com.railgo.exception.ResourceNotFoundException;
-import com.railgo.repository.TrainRepository;
 import com.railgo.repository.UserRepository;
 import com.railgo.security.CustomUserDetails;
-import com.railgo.service.AdminService;
-import com.railgo.service.BookingService;
-import com.railgo.service.PdfTicketService;
+import com.railgo.service.*;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
-import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -35,13 +33,14 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 @PreAuthorize("hasRole('ADMIN')")
 @Slf4j
-@Tag(name = "Admin Operations", description = "Audited admin dashboard KPIs, booking management, train status, and user monitoring")
+@Tag(name = "Admin Operations", description = "Audited admin dashboard KPIs, booking management, fleet/route/schedule management, and user monitoring")
 public class AdminController {
 
     private final AdminService adminService;
+    private final AdminFleetService adminFleetService;
+    private final StationService stationService;
     private final BookingService bookingService;
     private final PdfTicketService pdfTicketService;
-    private final TrainRepository trainRepository;
     private final UserRepository userRepository;
 
     @GetMapping("/dashboard")
@@ -95,25 +94,118 @@ public class AdminController {
         return ResponseEntity.ok(bookingService.cancelBookingAsAdmin(pnr, adminUser.getId()));
     }
 
+    // --- Station Administration ---
+
+    @GetMapping("/stations")
+    @Operation(summary = "List all stations including inactive and reference counts (Admin)")
+    public ResponseEntity<List<StationDto>> getAllStationsForAdmin() {
+        return ResponseEntity.ok(stationService.getAllStationsForAdmin());
+    }
+
+    @PatchMapping("/stations/{id}")
+    @Operation(summary = "Edit station details or active status with dependency validation (Admin)")
+    public ResponseEntity<StationDto> patchStation(
+            @PathVariable Long id,
+            @Valid @RequestBody AdminTrainDto.PatchStationRequest request,
+            @AuthenticationPrincipal CustomUserDetails adminUser) {
+        return ResponseEntity.ok(stationService.patchStation(id, request, adminUser.getId()));
+    }
+
+    // --- Fleet, Route, Coach & Schedule Management ---
+
     @GetMapping("/trains")
-    @Operation(summary = "Get all trains for management")
-    public ResponseEntity<List<Train>> getAllTrains() {
-        return ResponseEntity.ok(trainRepository.findAll());
+    @Operation(summary = "List trains with search, status filter, pagination, and status counts")
+    public ResponseEntity<AdminTrainDto.TrainPageResponse> getAllTrains(
+            @RequestParam(required = false) String q,
+            @RequestParam(required = false) TrainStatus status,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size) {
+        return ResponseEntity.ok(adminFleetService.listTrains(q, status, page, size));
+    }
+
+    @PostMapping("/trains")
+    @Operation(summary = "Create a new train with validated route stops and coaches (draft or publish)")
+    public ResponseEntity<AdminTrainDto.TrainDetailResponse> createTrain(
+            @Valid @RequestBody AdminTrainDto.CreateTrainRequest request,
+            @AuthenticationPrincipal CustomUserDetails adminUser) {
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(adminFleetService.createTrain(request, adminUser.getId()));
+    }
+
+    @GetMapping("/trains/{id}")
+    @Operation(summary = "Get full train details including stops, coaches, and dated schedules")
+    public ResponseEntity<AdminTrainDto.TrainDetailResponse> getTrainDetail(@PathVariable Long id) {
+        return ResponseEntity.ok(adminFleetService.getTrainDetail(id));
+    }
+
+    @PatchMapping("/trains/{id}")
+    @Operation(summary = "Update train metadata or operating days")
+    public ResponseEntity<AdminTrainDto.TrainDetailResponse> updateTrainMetadata(
+            @PathVariable Long id,
+            @Valid @RequestBody AdminTrainDto.UpdateTrainRequest request,
+            @AuthenticationPrincipal CustomUserDetails adminUser) {
+        return ResponseEntity.ok(adminFleetService.updateTrainMetadata(id, request, adminUser.getId()));
+    }
+
+    @PutMapping("/trains/{id}/route")
+    @Operation(summary = "Replace ordered route stops for an unbooked train")
+    public ResponseEntity<AdminTrainDto.TrainDetailResponse> updateRoute(
+            @PathVariable Long id,
+            @Valid @RequestBody AdminTrainDto.UpdateRouteRequest request,
+            @AuthenticationPrincipal CustomUserDetails adminUser) {
+        return ResponseEntity.ok(adminFleetService.updateRoute(id, request, adminUser.getId()));
+    }
+
+    @PutMapping("/trains/{id}/coaches")
+    @Operation(summary = "Replace coach configuration for an unbooked train")
+    public ResponseEntity<AdminTrainDto.TrainDetailResponse> updateCoaches(
+            @PathVariable Long id,
+            @Valid @RequestBody AdminTrainDto.UpdateCoachesRequest request,
+            @AuthenticationPrincipal CustomUserDetails adminUser) {
+        return ResponseEntity.ok(adminFleetService.updateCoaches(id, request, adminUser.getId()));
+    }
+
+    @PostMapping("/trains/{id}/publish")
+    @Operation(summary = "Validate train, publish active status, and idempotently generate schedules & inventory")
+    public ResponseEntity<AdminTrainDto.TrainDetailResponse> publishTrain(
+            @PathVariable Long id,
+            @RequestBody(required = false) AdminTrainDto.PublishTrainRequest request,
+            @AuthenticationPrincipal CustomUserDetails adminUser) {
+        return ResponseEntity.ok(adminFleetService.publishTrain(id, request, adminUser.getId()));
+    }
+
+    @GetMapping("/trains/{id}/schedules")
+    @Operation(summary = "List dated schedules and inventory counts for a train")
+    public ResponseEntity<List<AdminTrainDto.ScheduleSummary>> listSchedules(@PathVariable Long id) {
+        return ResponseEntity.ok(adminFleetService.listSchedules(id));
+    }
+
+    @PostMapping("/trains/{id}/schedules")
+    @Operation(summary = "Generate schedules and seat inventories idempotently for date range or explicit dates")
+    public ResponseEntity<List<AdminTrainDto.ScheduleSummary>> generateSchedules(
+            @PathVariable Long id,
+            @Valid @RequestBody AdminTrainDto.GenerateSchedulesRequest request,
+            @AuthenticationPrincipal CustomUserDetails adminUser) {
+        return ResponseEntity.ok(adminFleetService.generateSchedules(id, request, adminUser.getId()));
+    }
+
+    @PatchMapping("/schedules/{id}")
+    @Operation(summary = "Update status of a specific dated train schedule")
+    public ResponseEntity<AdminTrainDto.ScheduleSummary> updateScheduleStatus(
+            @PathVariable Long id,
+            @Valid @RequestBody AdminTrainDto.UpdateScheduleStatusRequest request,
+            @AuthenticationPrincipal CustomUserDetails adminUser) {
+        return ResponseEntity.ok(adminFleetService.updateScheduleStatus(id, request.getStatus(), adminUser.getId()));
     }
 
     @PutMapping("/trains/{id}/status")
-    @Operation(summary = "Update train active/inactive status")
-    @Transactional
+    @Operation(summary = "Update train lifecycle status (legacy compatible)")
     public ResponseEntity<Map<String, String>> updateTrainStatus(
             @PathVariable Long id,
             @RequestParam TrainStatus status,
             @AuthenticationPrincipal CustomUserDetails adminUser) {
-        Train train = trainRepository.findById(id)
-                .orElseThrow(() -> new ResourceNotFoundException("Train not found with id: " + id));
-        train.setStatus(status);
-        trainRepository.save(train);
-        log.info("Admin userId={} updated trainId={} status={}", adminUser.getId(), id, status);
-        return ResponseEntity.ok(Map.of("message", "Train status updated to " + status));
+        AdminTrainDto.TrainSummary summary = adminFleetService.updateTrainStatus(id, status, adminUser.getId());
+        return ResponseEntity.ok(Map.of("message", "Train status updated to " + summary.getStatus()));
     }
 
     @GetMapping("/users")

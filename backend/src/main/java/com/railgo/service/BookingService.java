@@ -47,6 +47,10 @@ public class BookingService {
         TrainSchedule schedule = trainScheduleRepository.findById(request.getScheduleId())
                 .orElseThrow(() -> new ResourceNotFoundException("Schedule not found with id: " + request.getScheduleId()));
 
+        if (schedule.getTrain().getStatus() != TrainStatus.ACTIVE || schedule.getStatus() != TrainStatus.ACTIVE) {
+            throw new BadRequestException("This train or dated schedule is not open for booking");
+        }
+
         List<SeatInventory> inventories = seatInventoryRepository.findWithLockByScheduleAndSeatIds(schedule, request.getSeatIds());
 
         if (inventories.size() != request.getSeatIds().size()) {
@@ -91,6 +95,10 @@ public class BookingService {
         TrainSchedule schedule = trainScheduleRepository.findById(request.getScheduleId())
                 .orElseThrow(() -> new ResourceNotFoundException("Schedule not found with id: " + request.getScheduleId()));
 
+        if (schedule.getTrain().getStatus() != TrainStatus.ACTIVE || schedule.getStatus() != TrainStatus.ACTIVE) {
+            throw new BadRequestException("This train or dated schedule is not open for booking");
+        }
+
         Station fromStation = stationRepository.findById(request.getFromStationId())
                 .orElseThrow(() -> new ResourceNotFoundException("From station not found with id: " + request.getFromStationId()));
 
@@ -126,6 +134,15 @@ public class BookingService {
                 .reservationFee(fare.getReservationFee())
                 .gst(fare.getGst())
                 .totalAmount(fare.getTotalFare())
+                .snapshotTrainNumber(schedule.getTrain().getTrainNumber())
+                .snapshotTrainName(schedule.getTrain().getTrainName())
+                .snapshotFromStationCode(fromStation.getCode())
+                .snapshotFromStationName(fromStation.getName())
+                .snapshotToStationCode(toStation.getCode())
+                .snapshotToStationName(toStation.getName())
+                .snapshotDepartureTime(fromStop.getDepartureTime())
+                .snapshotArrivalTime(toStop.getArrivalTime())
+                .snapshotRouteVersion(schedule.getTrain().getRouteVersion())
                 .build();
 
         LocalDateTime now = LocalDateTime.now();
@@ -252,13 +269,20 @@ public class BookingService {
     }
 
     private BookingDto.BookingResponse toBookingResponse(Booking booking) {
-        TrainStop fromStop = trainStopRepository.findByTrainAndStation(booking.getTrainSchedule().getTrain(), booking.getFromStation()).orElse(null);
-        TrainStop toStop = trainStopRepository.findByTrainAndStation(booking.getTrainSchedule().getTrain(), booking.getToStation()).orElse(null);
+        String depTime = booking.getSnapshotDepartureTime();
+        String arrTime = booking.getSnapshotArrivalTime();
+        if (depTime == null || arrTime == null) {
+            TrainStop fromStop = trainStopRepository.findByTrainAndStation(booking.getTrainSchedule().getTrain(), booking.getFromStation()).orElse(null);
+            TrainStop toStop = trainStopRepository.findByTrainAndStation(booking.getTrainSchedule().getTrain(), booking.getToStation()).orElse(null);
+            if (depTime == null) {
+                depTime = fromStop != null ? fromStop.getDepartureTime() : booking.getTrainSchedule().getTrain().getDepartureTime();
+            }
+            if (arrTime == null) {
+                arrTime = toStop != null ? toStop.getArrivalTime() : booking.getTrainSchedule().getTrain().getArrivalTime();
+            }
+        }
         List<Payment> payments = paymentRepository.findByBooking(booking);
         Payment latestPayment = payments.isEmpty() ? null : payments.get(payments.size() - 1);
-
-        String depTime = fromStop != null ? fromStop.getDepartureTime() : booking.getTrainSchedule().getTrain().getDepartureTime();
-        String arrTime = toStop != null ? toStop.getArrivalTime() : booking.getTrainSchedule().getTrain().getArrivalTime();
 
         return mapBookingToResponse(booking, depTime, arrTime, latestPayment);
     }
@@ -402,19 +426,26 @@ public class BookingService {
                         .createdAt(payment.getCreatedAt())
                         .build() : null;
 
+        String trainNumber = b.getSnapshotTrainNumber() != null ? b.getSnapshotTrainNumber() : b.getTrainSchedule().getTrain().getTrainNumber();
+        String trainName = b.getSnapshotTrainName() != null ? b.getSnapshotTrainName() : b.getTrainSchedule().getTrain().getTrainName();
+        String fromCode = b.getSnapshotFromStationCode() != null ? b.getSnapshotFromStationCode() : b.getFromStation().getCode();
+        String fromName = b.getSnapshotFromStationName() != null ? b.getSnapshotFromStationName() : b.getFromStation().getName();
+        String toCode = b.getSnapshotToStationCode() != null ? b.getSnapshotToStationCode() : b.getToStation().getCode();
+        String toName = b.getSnapshotToStationName() != null ? b.getSnapshotToStationName() : b.getToStation().getName();
+
         return BookingDto.BookingResponse.builder()
                 .bookingId(b.getId())
                 .pnr(b.getPnr())
                 .scheduleId(b.getTrainSchedule().getId())
-                .trainNumber(b.getTrainSchedule().getTrain().getTrainNumber())
-                .trainName(b.getTrainSchedule().getTrain().getTrainName())
+                .trainNumber(trainNumber)
+                .trainName(trainName)
                 .coachType(b.getCoachType())
                 .classCode(b.getCoachType().getCode())
-                .fromStationCode(b.getFromStation().getCode())
-                .fromStationName(b.getFromStation().getName())
+                .fromStationCode(fromCode)
+                .fromStationName(fromName)
                 .departureTime(depTime)
-                .toStationCode(b.getToStation().getCode())
-                .toStationName(b.getToStation().getName())
+                .toStationCode(toCode)
+                .toStationName(toName)
                 .arrivalTime(arrTime)
                 .journeyDate(b.getJourneyDate())
                 .bookingDate(b.getBookingDate())

@@ -30,4 +30,11 @@ public interface BookingRepository extends JpaRepository<Booking, Long> {
 
     @Query("SELECT b FROM Booking b WHERE b.trainSchedule.id = :scheduleId")
     List<Booking> findByScheduleId(@Param("scheduleId") Long scheduleId);
+
+    boolean existsByTrainScheduleTrainId(Long trainId);
+
+    boolean existsByTrainScheduleId(Long scheduleId);
+
+    @Query("SELECT COUNT(b) FROM Booking b WHERE b.fromStation.id = :stationId OR b.toStation.id = :stationId")
+    long countByStationId(@Param("stationId") Long stationId);
 }

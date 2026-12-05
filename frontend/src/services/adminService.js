@@ -26,13 +26,76 @@ export const adminService = {
     window.URL.revokeObjectURL(url);
   },
 
-  async getAllTrains() {
-    const res = await api.get('/admin/trains');
+  async getAdminStations() {
+    const res = await api.get('/admin/stations');
+    return res.data;
+  },
+
+  async createStation(data) {
+    const res = await api.post('/stations', data);
+    return res.data;
+  },
+
+  async patchStation(id, data) {
+    const res = await api.patch(`/admin/stations/${id}`, data);
+    return res.data;
+  },
+
+  async getTrainsPage({ q = '', status = '', page = 0, size = 10 } = {}) {
+    const params = { page, size };
+    if (q && q.trim()) params.q = q.trim();
+    if (status) params.status = status;
+    const res = await api.get('/admin/trains', { params });
+    return res.data;
+  },
+
+  async getTrainDetail(id) {
+    const res = await api.get(`/admin/trains/${id}`);
+    return res.data;
+  },
+
+  async createTrain(payload) {
+    const res = await api.post('/admin/trains', payload);
+    return res.data;
+  },
+
+  async updateTrainMetadata(id, payload) {
+    const res = await api.patch(`/admin/trains/${id}`, payload);
+    return res.data;
+  },
+
+  async updateTrainRoute(id, stops) {
+    const res = await api.put(`/admin/trains/${id}/route`, { stops });
+    return res.data;
+  },
+
+  async updateTrainCoaches(id, coaches) {
+    const res = await api.put(`/admin/trains/${id}/coaches`, { coaches });
+    return res.data;
+  },
+
+  async publishTrain(id, payload = { daysAhead: 14 }) {
+    const res = await api.post(`/admin/trains/${id}/publish`, payload);
     return res.data;
   },
 
   async updateTrainStatus(id, status) {
-    const res = await api.put(`/admin/trains/${id}/status?status=${status}`);
+    const res = await api.put(`/admin/trains/${id}/status?status=${encodeURIComponent(status)}`);
+    return res.data;
+  },
+
+  async getTrainSchedules(id) {
+    const res = await api.get(`/admin/trains/${id}/schedules`);
+    return res.data;
+  },
+
+  async generateTrainSchedules(id, payload) {
+    const res = await api.post(`/admin/trains/${id}/schedules`, payload);
+    return res.data;
+  },
+
+  async updateScheduleStatus(scheduleId, status) {
+    const res = await api.patch(`/admin/schedules/${scheduleId}`, { status });
     return res.data;
   },
 
