@@ -2,9 +2,37 @@
 # ENVIRONMENT VARIABLES / SECRETS
 # ==========================================
 
-backend/.env
-backend/.env.*
-!backend/.env.example
+.env
+.env.*
+!.env.example
+!.env.*.example
+**/.env
+**/.env.*
+!**/.env.example
+!**/.env.*.example
+*.pem
+*.key
+*.p12
+*.jks
+secrets/
+**/secrets/
+application-local*.yml
+application-local*.properties
+**/application-local*.yml
+**/application-local*.properties
+
+# ==========================================
+# DATABASE DUMPS / RUNTIME ARTIFACTS
+# ==========================================
+
+*.sql.bak
+*.dump
+dumps/
+uploads/
+**/uploads/
+playwright-report/
+test-results/
+target/
 
 # ==========================================
 # JAVA / MAVEN / SPRING BOOT
@@ -105,3 +133,7 @@ Desktop.ini
 coverage/
 .nyc_output/
 .eslintcache
+
+antigravity_master_prompt.md
+implementation_plan.md
+/docs/

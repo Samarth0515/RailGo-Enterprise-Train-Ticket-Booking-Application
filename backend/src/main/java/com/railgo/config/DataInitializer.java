@@ -4,10 +4,14 @@ import com.railgo.entity.*;
 import com.railgo.repository.*;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.CommandLineRunner;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.annotation.Profile;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -15,6 +19,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 @Component
+@Profile("!prod")
+@ConditionalOnProperty(name = "app.seed.demo", havingValue = "true")
 @RequiredArgsConstructor
 @Slf4j
 public class DataInitializer implements CommandLineRunner {
@@ -33,231 +39,167 @@ public class DataInitializer implements CommandLineRunner {
     private final NotificationRepository notificationRepository;
     private final PasswordEncoder passwordEncoder;
 
+    @Value("${app.seed.admin-email:}")
+    private String adminEmail;
+
+    @Value("${app.seed.admin-password:}")
+    private String adminPassword;
+
+    @Value("${app.seed.user-email:}")
+    private String userEmail;
+
+    @Value("${app.seed.user-password:}")
+    private String userPassword;
+
     @Override
     @Transactional
     public void run(String... args) {
-        if (userRepository.count() > 0) {
-            log.info("Database already initialized. Skipping seeding.");
-            return;
-        }
+        log.info("Opt-in dev seeding active (idempotent per entity)...");
 
-        log.info("Seeding initial railway data...");
+        seedAdminUserIfConfigured();
+        User demoUser = seedDemoUserIfConfigured();
 
-        // 1. Seed Users
-        User admin = User.builder()
-                .name("RailGo Admin")
-                .email("admin@railgo.com")
-                .mobile("9876543210")
-                .password(passwordEncoder.encode("admin123"))
-                .role(Role.ROLE_ADMIN)
-                .dateOfBirth(LocalDate.of(1990, 1, 1))
-                .gender("Male")
-                .address("Railway Bhavan, New Delhi")
-                .build();
-        userRepository.save(admin);
+        // 2. Seed Stations idempotently
+        Station csmt = getOrCreateStation("CSMT", "Chhatrapati Shivaji Maharaj Terminus", "Mumbai", "Maharashtra");
+        Station pune = getOrCreateStation("PUNE", "Pune Junction", "Pune", "Maharashtra");
+        Station kyn  = getOrCreateStation("KYN", "Kalyan Junction", "Kalyan", "Maharashtra");
+        Station lnl  = getOrCreateStation("LNL", "Lonavala", "Lonavala", "Maharashtra");
+        Station bct  = getOrCreateStation("BCT", "Mumbai Central", "Mumbai", "Maharashtra");
+        Station st   = getOrCreateStation("ST", "Surat", "Surat", "Gujarat");
+        Station brc  = getOrCreateStation("BRC", "Vadodara Junction", "Vadodara", "Gujarat");
+        Station kota = getOrCreateStation("KOTA", "Kota Junction", "Kota", "Rajasthan");
+        Station ndls = getOrCreateStation("NDLS", "New Delhi", "New Delhi", "Delhi");
+        Station sbc  = getOrCreateStation("SBC", "KSR Bengaluru City", "Bengaluru", "Karnataka");
+        Station mas  = getOrCreateStation("MAS", "MGR Chennai Central", "Chennai", "Tamil Nadu");
+        getOrCreateStation("HWH", "Howrah Junction", "Kolkata", "West Bengal");
+        getOrCreateStation("KOP", "Chhatrapati Shahu Maharaj Terminus", "Kolhapur", "Maharashtra");
 
-        User demoUser = User.builder()
-                .name("Rahul Patil")
-                .email("user@railgo.com")
-                .mobile("9890123456")
-                .password(passwordEncoder.encode("user123"))
-                .role(Role.ROLE_USER)
-                .dateOfBirth(LocalDate.of(1998, 5, 15))
-                .gender("Male")
-                .address("FC Road, Shivajinagar, Pune")
-                .build();
-        userRepository.save(demoUser);
+        // 3. Seed Trains idempotently
+        Train deccan = getOrCreateTrain(
+                "12123", "Deccan Express", TrainType.EXPRESS,
+                csmt, pune, "07:00", "10:30", 192.0, "ALL",
+                List.of(
+                        new StopSpec(csmt, 1, "07:00", "07:00", 0.0, 1, 0, "18"),
+                        new StopSpec(kyn,  2, "07:42", "07:45", 54.0, 1, 3, "4"),
+                        new StopSpec(lnl,  3, "09:00", "09:02", 128.0, 1, 2, "1"),
+                        new StopSpec(pune, 4, "10:30", "10:30", 192.0, 1, 0, "1")
+                ),
+                List.of(
+                        new CoachSpec("A1", CoachType.FIRST_AC, 24),
+                        new CoachSpec("B1", CoachType.THREE_TIER_AC, 64),
+                        new CoachSpec("B2", CoachType.THREE_TIER_AC, 64),
+                        new CoachSpec("S1", CoachType.SLEEPER, 72),
+                        new CoachSpec("S2", CoachType.SLEEPER, 72),
+                        new CoachSpec("D1", CoachType.SECOND_SEATING, 108)
+                )
+        );
 
-        // 2. Seed Stations
-        Station csmt = createStation("CSMT", "Chhatrapati Shivaji Maharaj Terminus", "Mumbai", "Maharashtra");
-        Station pune = createStation("PUNE", "Pune Junction", "Pune", "Maharashtra");
-        Station kyn  = createStation("KYN", "Kalyan Junction", "Kalyan", "Maharashtra");
-        Station lnl  = createStation("LNL", "Lonavala", "Lonavala", "Maharashtra");
-        Station bct  = createStation("BCT", "Mumbai Central", "Mumbai", "Maharashtra");
-        Station st   = createStation("ST", "Surat", "Surat", "Gujarat");
-        Station brc  = createStation("BRC", "Vadodara Junction", "Vadodara", "Gujarat");
-        Station kota = createStation("KOTA", "Kota Junction", "Kota", "Rajasthan");
-        Station ndls = createStation("NDLS", "New Delhi", "New Delhi", "Delhi");
-        Station sbc  = createStation("SBC", "KSR Bengaluru City", "Bengaluru", "Karnataka");
-        Station mas  = createStation("MAS", "MGR Chennai Central", "Chennai", "Tamil Nadu");
-        Station hwh  = createStation("HWH", "Howrah Junction", "Kolkata", "West Bengal");
-        Station kop  = createStation("KOP", "Chhatrapati Shahu Maharaj Terminus", "Kolhapur", "Maharashtra");
+        Train deccanQueen = getOrCreateTrain(
+                "12124", "Deccan Queen Superfast", TrainType.SUPERFAST,
+                pune, csmt, "07:15", "10:25", 192.0, "ALL",
+                List.of(
+                        new StopSpec(pune, 1, "07:15", "07:15", 0.0, 1, 0, "5"),
+                        new StopSpec(lnl,  2, "08:14", "08:15", 64.0, 1, 1, "2"),
+                        new StopSpec(kyn,  3, "09:33", "09:35", 138.0, 1, 2, "6"),
+                        new StopSpec(csmt, 4, "10:25", "10:25", 192.0, 1, 0, "8")
+                ),
+                List.of(
+                        new CoachSpec("CC1", CoachType.CHAIR_CAR, 75),
+                        new CoachSpec("CC2", CoachType.CHAIR_CAR, 75),
+                        new CoachSpec("D1", CoachType.SECOND_SEATING, 108),
+                        new CoachSpec("D2", CoachType.SECOND_SEATING, 108)
+                )
+        );
 
-        // 3. Train 1: 12123 Deccan Express (CSMT -> PUNE)
-        Train deccan = Train.builder()
-                .trainNumber("12123")
-                .trainName("Deccan Express")
-                .trainType(TrainType.EXPRESS)
-                .sourceStation(csmt)
-                .destinationStation(pune)
-                .departureTime("07:00")
-                .arrivalTime("10:30")
-                .totalDistanceKm(192.0)
-                .runsOnDays("ALL")
-                .status(TrainStatus.ACTIVE)
-                .build();
-        trainRepository.save(deccan);
+        Train pragati = getOrCreateTrain(
+                "12125", "Pragati Superfast Express", TrainType.SUPERFAST,
+                csmt, pune, "16:25", "19:50", 192.0, "ALL",
+                List.of(
+                        new StopSpec(csmt, 1, "16:25", "16:25", 0.0, 1, 0, "12"),
+                        new StopSpec(kyn,  2, "17:18", "17:20", 54.0, 1, 2, "5"),
+                        new StopSpec(lnl,  3, "18:40", "18:42", 128.0, 1, 2, "1"),
+                        new StopSpec(pune, 4, "19:50", "19:50", 192.0, 1, 0, "2")
+                ),
+                List.of(
+                        new CoachSpec("B1", CoachType.THREE_TIER_AC, 64),
+                        new CoachSpec("CC1", CoachType.CHAIR_CAR, 75),
+                        new CoachSpec("S1", CoachType.SLEEPER, 72)
+                )
+        );
 
-        createStop(deccan, csmt, 1, "07:00", "07:00", 0.0, 1, 0, "18");
-        createStop(deccan, kyn,  2, "07:42", "07:45", 54.0, 1, 3, "4");
-        createStop(deccan, lnl,  3, "09:00", "09:02", 128.0, 1, 2, "1");
-        createStop(deccan, pune, 4, "10:30", "10:30", 192.0, 1, 0, "1");
+        Train rajdhani = getOrCreateTrain(
+                "12951", "Mumbai Tejas Rajdhani Express", TrainType.RAJDHANI,
+                bct, ndls, "17:00", "08:32", 1386.0, "ALL",
+                List.of(
+                        new StopSpec(bct,  1, "17:00", "17:00", 0.0, 1, 0, "1"),
+                        new StopSpec(st,   2, "19:43", "19:48", 263.0, 1, 5, "1"),
+                        new StopSpec(brc,  3, "21:06", "21:16", 392.0, 1, 10, "2"),
+                        new StopSpec(kota, 4, "03:15", "03:20", 920.0, 2, 5, "1"),
+                        new StopSpec(ndls, 5, "08:32", "08:32", 1386.0, 2, 0, "1")
+                ),
+                List.of(
+                        new CoachSpec("H1", CoachType.FIRST_AC, 24),
+                        new CoachSpec("A1", CoachType.TWO_TIER_AC, 48),
+                        new CoachSpec("A2", CoachType.TWO_TIER_AC, 48),
+                        new CoachSpec("B1", CoachType.THREE_TIER_AC, 64),
+                        new CoachSpec("B2", CoachType.THREE_TIER_AC, 64)
+                )
+        );
 
-        createCoachesForTrain(deccan, List.of(
-                new CoachSpec("A1", CoachType.FIRST_AC, 24),
-                new CoachSpec("B1", CoachType.THREE_TIER_AC, 64),
-                new CoachSpec("B2", CoachType.THREE_TIER_AC, 64),
-                new CoachSpec("S1", CoachType.SLEEPER, 72),
-                new CoachSpec("S2", CoachType.SLEEPER, 72),
-                new CoachSpec("D1", CoachType.SECOND_SEATING, 108)
-        ));
+        Train vandeBharat = getOrCreateTrain(
+                "20608", "Vande Bharat Express", TrainType.VANDE_BHARAT,
+                sbc, mas, "05:45", "10:10", 359.0, "ALL",
+                List.of(
+                        new StopSpec(sbc, 1, "05:45", "05:45", 0.0, 1, 0, "1"),
+                        new StopSpec(mas, 2, "10:10", "10:10", 359.0, 1, 0, "2")
+                ),
+                List.of(
+                        new CoachSpec("EC1", CoachType.FIRST_AC, 24),
+                        new CoachSpec("C1", CoachType.CHAIR_CAR, 75),
+                        new CoachSpec("C2", CoachType.CHAIR_CAR, 75),
+                        new CoachSpec("C3", CoachType.CHAIR_CAR, 75)
+                )
+        );
 
-        // Train 2: 12124 Deccan Queen Express (PUNE -> CSMT)
-        Train deccanQueen = Train.builder()
-                .trainNumber("12124")
-                .trainName("Deccan Queen Superfast")
-                .trainType(TrainType.SUPERFAST)
-                .sourceStation(pune)
-                .destinationStation(csmt)
-                .departureTime("07:15")
-                .arrivalTime("10:25")
-                .totalDistanceKm(192.0)
-                .runsOnDays("ALL")
-                .status(TrainStatus.ACTIVE)
-                .build();
-        trainRepository.save(deccanQueen);
-
-        createStop(deccanQueen, pune, 1, "07:15", "07:15", 0.0, 1, 0, "5");
-        createStop(deccanQueen, lnl,  2, "08:14", "08:15", 64.0, 1, 1, "2");
-        createStop(deccanQueen, kyn,  3, "09:33", "09:35", 138.0, 1, 2, "6");
-        createStop(deccanQueen, csmt, 4, "10:25", "10:25", 192.0, 1, 0, "8");
-
-        createCoachesForTrain(deccanQueen, List.of(
-                new CoachSpec("CC1", CoachType.CHAIR_CAR, 75),
-                new CoachSpec("CC2", CoachType.CHAIR_CAR, 75),
-                new CoachSpec("D1", CoachType.SECOND_SEATING, 108),
-                new CoachSpec("D2", CoachType.SECOND_SEATING, 108)
-        ));
-
-        // Train 3: 12125 Pragati Express (CSMT -> PUNE)
-        Train pragati = Train.builder()
-                .trainNumber("12125")
-                .trainName("Pragati Superfast Express")
-                .trainType(TrainType.SUPERFAST)
-                .sourceStation(csmt)
-                .destinationStation(pune)
-                .departureTime("16:25")
-                .arrivalTime("19:50")
-                .totalDistanceKm(192.0)
-                .runsOnDays("ALL")
-                .status(TrainStatus.ACTIVE)
-                .build();
-        trainRepository.save(pragati);
-
-        createStop(pragati, csmt, 1, "16:25", "16:25", 0.0, 1, 0, "12");
-        createStop(pragati, kyn,  2, "17:18", "17:20", 54.0, 1, 2, "5");
-        createStop(pragati, lnl,  3, "18:40", "18:42", 128.0, 1, 2, "1");
-        createStop(pragati, pune, 4, "19:50", "19:50", 192.0, 1, 0, "2");
-
-        createCoachesForTrain(pragati, List.of(
-                new CoachSpec("B1", CoachType.THREE_TIER_AC, 64),
-                new CoachSpec("CC1", CoachType.CHAIR_CAR, 75),
-                new CoachSpec("S1", CoachType.SLEEPER, 72)
-        ));
-
-        // Train 4: 12951 Mumbai Tejas Rajdhani Express (BCT -> NDLS)
-        Train rajdhani = Train.builder()
-                .trainNumber("12951")
-                .trainName("Mumbai Tejas Rajdhani Express")
-                .trainType(TrainType.RAJDHANI)
-                .sourceStation(bct)
-                .destinationStation(ndls)
-                .departureTime("17:00")
-                .arrivalTime("08:32")
-                .totalDistanceKm(1386.0)
-                .runsOnDays("ALL")
-                .status(TrainStatus.ACTIVE)
-                .build();
-        trainRepository.save(rajdhani);
-
-        createStop(rajdhani, bct,  1, "17:00", "17:00", 0.0, 1, 0, "1");
-        createStop(rajdhani, st,   2, "19:43", "19:48", 263.0, 1, 5, "1");
-        createStop(rajdhani, brc,  3, "21:06", "21:16", 392.0, 1, 10, "2");
-        createStop(rajdhani, kota, 4, "03:15", "03:20", 920.0, 2, 5, "1");
-        createStop(rajdhani, ndls, 5, "08:32", "08:32", 1386.0, 2, 0, "1");
-
-        createCoachesForTrain(rajdhani, List.of(
-                new CoachSpec("H1", CoachType.FIRST_AC, 24),
-                new CoachSpec("A1", CoachType.TWO_TIER_AC, 48),
-                new CoachSpec("A2", CoachType.TWO_TIER_AC, 48),
-                new CoachSpec("B1", CoachType.THREE_TIER_AC, 64),
-                new CoachSpec("B2", CoachType.THREE_TIER_AC, 64)
-        ));
-
-        // Train 5: 20608 Vande Bharat Express (SBC -> MAS)
-        Train vandeBharat = Train.builder()
-                .trainNumber("20608")
-                .trainName("Vande Bharat Express")
-                .trainType(TrainType.VANDE_BHARAT)
-                .sourceStation(sbc)
-                .destinationStation(mas)
-                .departureTime("05:45")
-                .arrivalTime("10:10")
-                .totalDistanceKm(359.0)
-                .runsOnDays("ALL")
-                .status(TrainStatus.ACTIVE)
-                .build();
-        trainRepository.save(vandeBharat);
-
-        createStop(vandeBharat, sbc, 1, "05:45", "05:45", 0.0, 1, 0, "1");
-        createStop(vandeBharat, mas, 2, "10:10", "10:10", 359.0, 1, 0, "2");
-
-        createCoachesForTrain(vandeBharat, List.of(
-                new CoachSpec("EC1", CoachType.FIRST_AC, 24),
-                new CoachSpec("C1", CoachType.CHAIR_CAR, 75),
-                new CoachSpec("C2", CoachType.CHAIR_CAR, 75),
-                new CoachSpec("C3", CoachType.CHAIR_CAR, 75)
-        ));
-
-        // 4. Create Schedules and Seat Inventories for today and upcoming 14 days
+        // 4. Seed Schedules and Seat Inventories idempotently for today + 14 days
         LocalDate today = LocalDate.now();
         List<Train> allTrains = List.of(deccan, deccanQueen, pragati, rajdhani, vandeBharat);
-
         TrainSchedule sampleDeccanSchedule = null;
 
         for (Train train : allTrains) {
+            List<Coach> coaches = coachRepository.findByTrainOrderByCoachNumberAsc(train);
             for (int day = 0; day <= 14; day++) {
                 LocalDate journeyDate = today.plusDays(day);
-                TrainSchedule schedule = TrainSchedule.builder()
-                        .train(train)
-                        .journeyDate(journeyDate)
-                        .status(TrainStatus.ACTIVE)
-                        .build();
-                trainScheduleRepository.save(schedule);
+                TrainSchedule schedule = trainScheduleRepository.findByTrainAndJourneyDate(train, journeyDate)
+                        .orElseGet(() -> trainScheduleRepository.save(TrainSchedule.builder()
+                                .train(train)
+                                .journeyDate(journeyDate)
+                                .status(TrainStatus.ACTIVE)
+                                .build()));
 
                 if (train.equals(deccan) && day == 6) {
                     sampleDeccanSchedule = schedule;
                 }
 
-                // Initialize seat inventories for this schedule
-                List<Coach> coaches = coachRepository.findByTrainOrderByCoachNumberAsc(train);
-                List<SeatInventory> inventories = new ArrayList<>();
-                for (Coach coach : coaches) {
-                    List<Seat> seats = seatRepository.findByCoachOrderBySeatNumberAsc(coach);
-                    for (Seat seat : seats) {
-                        inventories.add(SeatInventory.builder()
-                                .trainSchedule(schedule)
-                                .seat(seat)
-                                .status(SeatInventoryStatus.AVAILABLE)
-                                .build());
+                if (seatInventoryRepository.findByTrainSchedule(schedule).isEmpty()) {
+                    List<SeatInventory> inventories = new ArrayList<>();
+                    for (Coach coach : coaches) {
+                        List<Seat> seats = seatRepository.findByCoachOrderBySeatNumberAsc(coach);
+                        for (Seat seat : seats) {
+                            inventories.add(SeatInventory.builder()
+                                    .trainSchedule(schedule)
+                                    .seat(seat)
+                                    .status(SeatInventoryStatus.AVAILABLE)
+                                    .build());
+                        }
                     }
+                    seatInventoryRepository.saveAll(inventories);
                 }
-                seatInventoryRepository.saveAll(inventories);
             }
         }
 
-        // 5. Seed a Sample Booking for demoUser
-        if (sampleDeccanSchedule != null) {
+        // 5. Seed a Sample Booking only if demoUser exists and sample PNR is not present
+        if (demoUser != null && sampleDeccanSchedule != null && bookingRepository.findByPnr("4527819234").isEmpty()) {
             Booking sampleBooking = Booking.builder()
                     .pnr("4527819234")
                     .user(demoUser)
@@ -277,7 +219,7 @@ public class DataInitializer implements CommandLineRunner {
 
             Passenger p1 = Passenger.builder()
                     .booking(sampleBooking)
-                    .name("Rahul Patil")
+                    .name("Demo Passenger One")
                     .age(24)
                     .gender("MALE")
                     .seatPreference("WINDOW")
@@ -288,7 +230,7 @@ public class DataInitializer implements CommandLineRunner {
 
             Passenger p2 = Passenger.builder()
                     .booking(sampleBooking)
-                    .name("Priya Patil")
+                    .name("Demo Passenger Two")
                     .age(22)
                     .gender("FEMALE")
                     .seatPreference("AISLE")
@@ -299,25 +241,10 @@ public class DataInitializer implements CommandLineRunner {
 
             passengerRepository.saveAll(List.of(p1, p2));
 
-            // Mark seats 41 & 42 as BOOKED in inventory
             Coach b2 = coachRepository.findByTrainAndCoachNumber(deccan, "B2").orElse(null);
             if (b2 != null) {
-                Seat seat41 = seatRepository.findByCoachAndSeatNumber(b2, 41).orElse(null);
-                Seat seat42 = seatRepository.findByCoachAndSeatNumber(b2, 42).orElse(null);
-                if (seat41 != null) {
-                    seatInventoryRepository.findByTrainScheduleAndSeat(sampleDeccanSchedule, seat41)
-                            .ifPresent(si -> {
-                                si.setStatus(SeatInventoryStatus.BOOKED);
-                                seatInventoryRepository.save(si);
-                            });
-                }
-                if (seat42 != null) {
-                    seatInventoryRepository.findByTrainScheduleAndSeat(sampleDeccanSchedule, seat42)
-                            .ifPresent(si -> {
-                                si.setStatus(SeatInventoryStatus.BOOKED);
-                                seatInventoryRepository.save(si);
-                            });
-                }
+                markSeatBooked(sampleDeccanSchedule, b2, 41);
+                markSeatBooked(sampleDeccanSchedule, b2, 42);
             }
 
             Payment payment = Payment.builder()
@@ -326,7 +253,7 @@ public class DataInitializer implements CommandLineRunner {
                     .amount(1615.0)
                     .paymentMethod(PaymentMethod.UPI)
                     .status(PaymentStatus.SUCCESS)
-                    .paymentReference("UPI/RAHUL/09842")
+                    .paymentReference("SYNTH-SEED-09842")
                     .createdAt(LocalDateTime.now().minusDays(1))
                     .build();
             paymentRepository.save(payment);
@@ -341,53 +268,125 @@ public class DataInitializer implements CommandLineRunner {
             notificationRepository.save(notification);
         }
 
-        log.info("Database successfully seeded with stations, trains, routes, schedules, coaches, and demo data!");
+        log.info("Opt-in dev seeding completed.");
     }
 
-    private Station createStation(String code, String name, String city, String state) {
-        Station s = Station.builder()
-                .code(code)
-                .name(name)
-                .city(city)
-                .state(state)
+    private void seedAdminUserIfConfigured() {
+        if (!StringUtils.hasText(adminEmail) || !StringUtils.hasText(adminPassword)) {
+            log.info("Skipping demo admin user creation (APP_DEMO_ADMIN_EMAIL / APP_DEMO_ADMIN_PASSWORD not set).");
+            return;
+        }
+        String normalizedEmail = adminEmail.trim().toLowerCase();
+        if (userRepository.findByEmail(normalizedEmail).isPresent()) {
+            return;
+        }
+        User admin = User.builder()
+                .name("RailGo Dev Admin")
+                .email(normalizedEmail)
+                .mobile("9000000000")
+                .password(passwordEncoder.encode(adminPassword))
+                .role(Role.ROLE_ADMIN)
+                .dateOfBirth(LocalDate.of(1990, 1, 1))
+                .gender("Other")
+                .address("Dev Environment")
                 .build();
-        return stationRepository.save(s);
+        userRepository.save(admin);
     }
 
-    private void createStop(Train train, Station station, int stopNumber, String arr, String dep, double dist, int day, int halt, String platform) {
-        TrainStop stop = TrainStop.builder()
-                .train(train)
-                .station(station)
-                .stopNumber(stopNumber)
-                .arrivalTime(arr)
-                .departureTime(dep)
-                .distanceFromSourceKm(dist)
-                .dayNumber(day)
-                .haltMinutes(halt)
-                .platform(platform)
-                .build();
-        trainStopRepository.save(stop);
+    private User seedDemoUserIfConfigured() {
+        if (!StringUtils.hasText(userEmail) || !StringUtils.hasText(userPassword)) {
+            log.info("Skipping demo passenger user creation (APP_DEMO_USER_EMAIL / APP_DEMO_USER_PASSWORD not set).");
+            return null;
+        }
+        String normalizedEmail = userEmail.trim().toLowerCase();
+        return userRepository.findByEmail(normalizedEmail).orElseGet(() ->
+                userRepository.save(User.builder()
+                        .name("RailGo Dev Passenger")
+                        .email(normalizedEmail)
+                        .mobile("9000000001")
+                        .password(passwordEncoder.encode(userPassword))
+                        .role(Role.ROLE_USER)
+                        .dateOfBirth(LocalDate.of(1998, 5, 15))
+                        .gender("Other")
+                        .address("Dev Environment")
+                        .build()));
     }
+
+    private void markSeatBooked(TrainSchedule schedule, Coach coach, int seatNumber) {
+        seatRepository.findByCoachAndSeatNumber(coach, seatNumber).ifPresent(seat ->
+                seatInventoryRepository.findByTrainScheduleAndSeat(schedule, seat).ifPresent(si -> {
+                    si.setStatus(SeatInventoryStatus.BOOKED);
+                    seatInventoryRepository.save(si);
+                }));
+    }
+
+    private Station getOrCreateStation(String code, String name, String city, String state) {
+        return stationRepository.findByCodeIgnoreCase(code)
+                .orElseGet(() -> stationRepository.save(Station.builder()
+                        .code(code)
+                        .name(name)
+                        .city(city)
+                        .state(state)
+                        .build()));
+    }
+
+    private record StopSpec(Station station, int stopNumber, String arr, String dep, double dist, int day, int halt, String platform) {}
 
     private record CoachSpec(String coachNumber, CoachType coachType, int totalSeats) {}
 
+    private Train getOrCreateTrain(
+            String trainNumber, String trainName, TrainType trainType,
+            Station source, Station destination, String dep, String arr,
+            double totalDist, String runsOnDays,
+            List<StopSpec> stops, List<CoachSpec> coaches) {
+        return trainRepository.findByTrainNumber(trainNumber).orElseGet(() -> {
+            Train train = trainRepository.save(Train.builder()
+                    .trainNumber(trainNumber)
+                    .trainName(trainName)
+                    .trainType(trainType)
+                    .sourceStation(source)
+                    .destinationStation(destination)
+                    .departureTime(dep)
+                    .arrivalTime(arr)
+                    .totalDistanceKm(totalDist)
+                    .runsOnDays(runsOnDays)
+                    .status(TrainStatus.ACTIVE)
+                    .build());
+
+            for (StopSpec s : stops) {
+                trainStopRepository.save(TrainStop.builder()
+                        .train(train)
+                        .station(s.station)
+                        .stopNumber(s.stopNumber)
+                        .arrivalTime(s.arr)
+                        .departureTime(s.dep)
+                        .distanceFromSourceKm(s.dist)
+                        .dayNumber(s.day)
+                        .haltMinutes(s.halt)
+                        .platform(s.platform)
+                        .build());
+            }
+
+            createCoachesForTrain(train, coaches);
+            return train;
+        });
+    }
+
     private void createCoachesForTrain(Train train, List<CoachSpec> specs) {
         for (CoachSpec spec : specs) {
-            Coach coach = Coach.builder()
+            Coach coach = coachRepository.save(Coach.builder()
                     .train(train)
                     .coachNumber(spec.coachNumber)
                     .coachType(spec.coachType)
                     .totalSeats(spec.totalSeats)
-                    .build();
-            coachRepository.save(coach);
+                    .build());
 
             List<Seat> seats = new ArrayList<>();
             for (int i = 1; i <= spec.totalSeats; i++) {
-                SeatType seatType = getBerthTypeForSeatNumber(spec.coachType, i);
                 seats.add(Seat.builder()
                         .coach(coach)
                         .seatNumber(i)
-                        .seatType(seatType)
+                        .seatType(getBerthTypeForSeatNumber(spec.coachType, i))
                         .build());
             }
             seatRepository.saveAll(seats);
@@ -416,7 +415,6 @@ public class DataInitializer implements CommandLineRunner {
             return SeatType.SIDE_UPPER;
         }
 
-        // 3A or Sleeper: standard 8-berth bay pattern
         int mod = seatNumber % 8;
         return switch (mod) {
             case 1, 4 -> SeatType.LOWER;
