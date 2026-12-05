@@ -1,8 +1,12 @@
 import api from '../utils/api';
 
 export const bookingService = {
-  async lockSeats(scheduleId, seatIds) {
-    const res = await api.post('/bookings/lock-seats', { scheduleId, seatIds });
+  async lockSeats(scheduleId, seatIds, segment = {}) {
+    const payload = { scheduleId, seatIds };
+    if (segment.fromStationId != null) payload.fromStationId = segment.fromStationId;
+    if (segment.toStationId != null) payload.toStationId = segment.toStationId;
+    if (segment.coachType) payload.coachType = segment.coachType;
+    const res = await api.post('/bookings/lock-seats', payload);
     return res.data;
   },
 

@@ -30,4 +30,12 @@ public class TrainSchedule {
     @Column(nullable = false)
     @Builder.Default
     private TrainStatus status = TrainStatus.ACTIVE;
+
+    @Column(name = "route_version", nullable = false)
+    @Builder.Default
+    private Integer routeVersion = 1;
+
+    @Column(name = "coach_version", nullable = false)
+    @Builder.Default
+    private Integer coachVersion = 1;
 }

@@ -12,7 +12,7 @@ export const SearchResultsPage = () => {
   const [searchParams] = useSearchParams();
   const from = searchParams.get('from') || 'CSMT';
   const to = searchParams.get('to') || 'PUNE';
-  const date = searchParams.get('date') || new Date().toISOString().split('T')[0];
+  const date = searchParams.get('date') || new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date(Date.now() + 86400000));
   const initialClass = searchParams.get('class') || '';
 
   const [trains, setTrains] = useState([]);
@@ -37,7 +37,10 @@ export const SearchResultsPage = () => {
         setTrains(data || []);
       } catch (err) {
         console.error('Failed to fetch train search results:', err);
-        setError('Could not connect to railway schedule server. Please verify backend is running.');
+        setError(
+          err.response?.data?.message ||
+          'Could not connect to railway schedule server. Please verify backend is running.'
+        );
       } finally {
         setLoading(false);
       }
@@ -155,21 +158,21 @@ export const SearchResultsPage = () => {
             </>
           ) : error ? (
             <EmptyState
-              title="Connection Error"
+              title="Search Unavailable"
               description={error}
               actionLabel="Try Again"
               onAction={() => window.location.reload()}
             />
           ) : filteredTrains.length === 0 ? (
             <EmptyState
-              title="No Trains Match Your Filters"
-              description="Try adjusting your time slots or train type filters to see more results."
+              title="No Trains Match Your Search"
+              description="Try a different date, station pair, or reset your time and class filters."
               actionLabel="Reset All Filters"
               onAction={resetFilters}
             />
           ) : (
             filteredTrains.map((train) => (
-              <TrainCard key={train.trainId} trainResult={train} />
+              <TrainCard key={train.scheduleId || train.trainId} trainResult={train} />
             ))
           )}
         </div>

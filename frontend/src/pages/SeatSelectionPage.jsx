@@ -17,6 +17,7 @@ export const SeatSelectionPage = () => {
 
   const [coaches, setCoaches] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [seatMapError, setSeatMapError] = useState('');
   const [lockError, setLockError] = useState('');
   const [locking, setLocking] = useState(false);
 
@@ -29,8 +30,13 @@ export const SeatSelectionPage = () => {
 
     const fetchSeatMap = async () => {
       setLoading(true);
+      setSeatMapError('');
       try {
-        const data = await trainService.getCoachSeatMap(bookingState.scheduleId);
+        const data = await trainService.getCoachSeatMap(
+          bookingState.scheduleId,
+          bookingState.fromStation?.id,
+          bookingState.toStation?.id
+        );
         // Filter coaches matching selected class or all
         const relevantCoaches = data.coaches?.filter(
           c => !bookingState.coachType || c.coachType === bookingState.coachType
@@ -64,13 +70,14 @@ export const SeatSelectionPage = () => {
         }
       } catch (err) {
         console.error('Error fetching seat map:', err);
+        setSeatMapError(err.response?.data?.message || 'Could not load coach seat map for this train segment.');
       } finally {
         setLoading(false);
       }
     };
 
     fetchSeatMap();
-  }, [bookingState.scheduleId, bookingState.coachType, navigate]);
+  }, [bookingState.scheduleId, bookingState.fromStation?.id, bookingState.toStation?.id, bookingState.coachType, navigate]);
 
   const handleSeatToggle = (seatObj) => {
     const exists = bookingState.selectedSeats.some(s => s.seatId === seatObj.seatId);
@@ -127,9 +134,13 @@ export const SeatSelectionPage = () => {
     setLockError('');
 
     try {
-      // Attempt temporary seat lock on backend
+      // Attempt temporary segment seat lock on backend
       const seatIds = bookingState.selectedSeats.map(s => s.seatId);
-      await bookingService.lockSeats(bookingState.scheduleId, seatIds);
+      await bookingService.lockSeats(bookingState.scheduleId, seatIds, {
+        fromStationId: bookingState.fromStation?.id,
+        toStationId: bookingState.toStation?.id,
+        coachType: bookingState.coachType,
+      });
 
       // Successfully locked: proceed to passenger details
       navigate('/booking/passengers');
@@ -155,10 +166,10 @@ export const SeatSelectionPage = () => {
       {/* Step Indicator */}
       <BookingStepIndicator currentStep={1} />
 
-      {lockError && (
+      {(lockError || seatMapError) && (
         <div className="bg-rose-50 border border-rose-200 text-rose-800 px-4 py-3 rounded-2xl flex items-center gap-3 text-xs">
           <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-          <span>{lockError}</span>
+          <span>{lockError || seatMapError}</span>
         </div>
       )}
 

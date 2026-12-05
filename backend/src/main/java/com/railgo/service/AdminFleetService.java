@@ -35,7 +35,9 @@ public class AdminFleetService {
     private final CoachRepository coachRepository;
     private final SeatRepository seatRepository;
     private final TrainScheduleRepository trainScheduleRepository;
-    private final SeatInventoryRepository seatInventoryRepository;
+    private final SeatLegInventoryRepository seatLegInventoryRepository;
+    private final ScheduleInventoryService scheduleInventoryService;
+    private final RailwayTimeSupport railwayTimeSupport;
     private final BookingRepository bookingRepository;
     private final AdminAuditLogRepository adminAuditLogRepository;
 
@@ -204,6 +206,18 @@ public class AdminFleetService {
         train.setRouteVersion((train.getRouteVersion() != null ? train.getRouteVersion() : 1) + 1);
         trainRepository.save(train);
 
+        // Rebuild leg inventory & sync routeVersion on existing unbooked schedules
+        List<TrainSchedule> existingSchedules = trainScheduleRepository.findByTrain(train);
+        if (!existingSchedules.isEmpty()) {
+            seatLegInventoryRepository.deleteByTrainScheduleIn(existingSchedules);
+            seatLegInventoryRepository.flush();
+            for (TrainSchedule schedule : existingSchedules) {
+                schedule.setRouteVersion(train.getRouteVersion());
+                trainScheduleRepository.save(schedule);
+                scheduleInventoryService.ensureScheduleWithCompleteInventory(train, schedule.getJourneyDate());
+            }
+        }
+
         recordAudit(actorUserId, "UPDATE_ROUTE", train.getId(),
                 "Updated route for train #" + train.getTrainNumber() + " to routeVersion=" + train.getRouteVersion());
         return toTrainDetail(train);
@@ -225,8 +239,8 @@ public class AdminFleetService {
 
         List<TrainSchedule> existingSchedules = trainScheduleRepository.findByTrain(train);
         if (!existingSchedules.isEmpty()) {
-            seatInventoryRepository.deleteByTrainScheduleIn(existingSchedules);
-            seatInventoryRepository.flush();
+            seatLegInventoryRepository.deleteByTrainScheduleIn(existingSchedules);
+            seatLegInventoryRepository.flush();
         }
 
         coachRepository.deleteByTrain(train);
@@ -236,9 +250,11 @@ public class AdminFleetService {
         train.setCoachVersion((train.getCoachVersion() != null ? train.getCoachVersion() : 1) + 1);
         trainRepository.save(train);
 
-        // Re-initialize inventory for unbooked existing schedules
+        // Re-initialize leg inventory for unbooked existing schedules
         for (TrainSchedule schedule : existingSchedules) {
-            initializeSeatInventoryIdempotently(train, schedule);
+            schedule.setCoachVersion(train.getCoachVersion());
+            trainScheduleRepository.save(schedule);
+            scheduleInventoryService.ensureScheduleWithCompleteInventory(train, schedule.getJourneyDate());
         }
 
         recordAudit(actorUserId, "UPDATE_COACHES", train.getId(),
@@ -319,9 +335,9 @@ public class AdminFleetService {
         if (req.getDates() != null && !req.getDates().isEmpty()) {
             targetDates = validateRequestedDates(req.getDates(), train.getRunsOnDays());
         } else {
-            LocalDate start = req.getStartDate() != null ? req.getStartDate() : LocalDate.now();
+            LocalDate start = req.getStartDate() != null ? req.getStartDate() : railwayTimeSupport.today();
             LocalDate end = req.getEndDate() != null ? req.getEndDate() : start.plusDays(14);
-            if (start.isBefore(LocalDate.now())) {
+            if (start.isBefore(railwayTimeSupport.today())) {
                 throw new BadRequestException("Cannot generate schedules for past dates");
             }
             if (end.isBefore(start)) {
@@ -378,44 +394,11 @@ public class AdminFleetService {
     }
 
     private void generateSchedulesIdempotently(Train train, List<LocalDate> dates) {
-        for (LocalDate date : dates) {
-            TrainSchedule schedule = trainScheduleRepository.findByTrainAndJourneyDate(train, date)
-                    .orElseGet(() -> trainScheduleRepository.save(TrainSchedule.builder()
-                            .train(train)
-                            .journeyDate(date)
-                            .status(TrainStatus.ACTIVE)
-                            .build()));
-            initializeSeatInventoryIdempotently(train, schedule);
-        }
-    }
-
-    private void initializeSeatInventoryIdempotently(Train train, TrainSchedule schedule) {
-        List<SeatInventory> existing = seatInventoryRepository.findByTrainSchedule(schedule);
-        Set<Long> existingSeatIds = existing.stream()
-                .map(si -> si.getSeat().getId())
-                .collect(Collectors.toSet());
-
-        List<Coach> coaches = coachRepository.findByTrainOrderByCoachNumberAsc(train);
-        List<SeatInventory> toCreate = new ArrayList<>();
-        for (Coach coach : coaches) {
-            List<Seat> seats = seatRepository.findByCoachOrderBySeatNumberAsc(coach);
-            for (Seat seat : seats) {
-                if (!existingSeatIds.contains(seat.getId())) {
-                    toCreate.add(SeatInventory.builder()
-                            .trainSchedule(schedule)
-                            .seat(seat)
-                            .status(SeatInventoryStatus.AVAILABLE)
-                            .build());
-                }
-            }
-        }
-        if (!toCreate.isEmpty()) {
-            seatInventoryRepository.saveAll(toCreate);
-        }
+        scheduleInventoryService.generateSchedulesIdempotently(train, dates);
     }
 
     private List<LocalDate> validateRequestedDates(List<LocalDate> dates, String runsOnDays) {
-        LocalDate today = LocalDate.now();
+        LocalDate today = railwayTimeSupport.today();
         List<LocalDate> unique = dates.stream().distinct().sorted().toList();
         for (LocalDate d : unique) {
             if (d.isBefore(today)) {
@@ -715,17 +698,20 @@ public class AdminFleetService {
     }
 
     private AdminTrainDto.ScheduleSummary toScheduleSummary(TrainSchedule s) {
-        long available = seatInventoryRepository.countByTrainScheduleAndStatus(s, SeatInventoryStatus.AVAILABLE);
-        long booked = seatInventoryRepository.countByTrainScheduleAndStatus(s, SeatInventoryStatus.BOOKED);
-        long locked = seatInventoryRepository.countByTrainScheduleAndStatus(s, SeatInventoryStatus.LOCKED);
+        long totalSeats = coachRepository.findByTrainOrderByCoachNumberAsc(s.getTrain()).stream()
+                .mapToInt(Coach::getTotalSeats)
+                .sum();
+        long bookedSeats = seatLegInventoryRepository.countDistinctSeatsByScheduleAndStatus(s, SeatLegStatus.BOOKED);
+        long heldSeats = seatLegInventoryRepository.countDistinctSeatsByScheduleAndStatus(s, SeatLegStatus.HELD);
+        long availableSeats = Math.max(0L, totalSeats - bookedSeats - heldSeats);
         return AdminTrainDto.ScheduleSummary.builder()
                 .id(s.getId())
                 .trainId(s.getTrain().getId())
                 .journeyDate(s.getJourneyDate())
                 .status(s.getStatus())
-                .totalSeats(available + booked + locked)
-                .availableSeats(available)
-                .bookedSeats(booked)
+                .totalSeats(totalSeats)
+                .availableSeats(availableSeats)
+                .bookedSeats(bookedSeats)
                 .hasBookings(bookingRepository.existsByTrainScheduleId(s.getId()))
                 .build();
     }
