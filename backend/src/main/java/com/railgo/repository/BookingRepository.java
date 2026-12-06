@@ -3,7 +3,9 @@ package com.railgo.repository;
 import com.railgo.entity.Booking;
 import com.railgo.entity.BookingStatus;
 import com.railgo.entity.User;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -15,6 +17,14 @@ import java.util.Optional;
 public interface BookingRepository extends JpaRepository<Booking, Long> {
     Optional<Booking> findByPnr(String pnr);
     Optional<Booking> findByPnrAndUserId(String pnr, Long userId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT b FROM Booking b WHERE b.pnr = :pnr")
+    Optional<Booking> findWithLockByPnr(@Param("pnr") String pnr);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT b FROM Booking b WHERE b.pnr = :pnr AND b.user.id = :userId")
+    Optional<Booking> findWithLockByPnrAndUserId(@Param("pnr") String pnr, @Param("userId") Long userId);
     List<Booking> findByUserOrderByBookingDateDesc(User user);
     List<Booking> findByUserIdOrderByBookingDateDesc(Long userId);
     List<Booking> findByStatusOrderByBookingDateDesc(BookingStatus status);

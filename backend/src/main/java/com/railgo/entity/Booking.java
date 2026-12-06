@@ -117,6 +117,24 @@ public class Booking {
     @Column(name = "arrival_instant")
     private Instant arrivalInstant;
 
+    @Column(name = "hold_id", length = 64)
+    private String holdId;
+
+    @Column(name = "fare_policy_version", length = 32)
+    private String farePolicyVersion;
+
+    @Column(name = "base_fare_minor")
+    private Long baseFareMinor;
+
+    @Column(name = "reservation_fee_minor")
+    private Long reservationFeeMinor;
+
+    @Column(name = "gst_minor")
+    private Long gstMinor;
+
+    @Column(name = "total_amount_minor")
+    private Long totalAmountMinor;
+
     @OneToMany(mappedBy = "booking", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.EAGER)
     @JsonManagedReference("booking-passengers")
     @Builder.Default

@@ -5,6 +5,7 @@ import com.railgo.dto.TrainDto;
 import com.railgo.security.CustomUserDetails;
 import com.railgo.service.BookingService;
 import com.railgo.service.PdfTicketService;
+import com.railgo.service.ReservationHoldService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -21,14 +22,47 @@ import java.util.List;
 @RestController
 @RequestMapping("/api/bookings")
 @RequiredArgsConstructor
-@Tag(name = "Bookings", description = "Owner-scoped seat locking, ticket reservation, cancellation, and PDF ticket generation")
+@Tag(name = "Bookings", description = "Owner-scoped seat holds, server fare quotes, idempotent reservations, cancellations, and PDF slips")
 public class BookingController {
 
     private final BookingService bookingService;
+    private final ReservationHoldService reservationHoldService;
     private final PdfTicketService pdfTicketService;
 
+    @PostMapping("/quotes")
+    @Operation(summary = "Compute server-authoritative itemized fare quote for a journey segment")
+    public ResponseEntity<BookingDto.FareQuoteResponse> calculateQuote(
+            @Valid @RequestBody BookingDto.FareQuoteRequest request) {
+        return ResponseEntity.ok(reservationHoldService.calculateQuote(request));
+    }
+
+    @PostMapping("/holds")
+    @Operation(summary = "Create an authoritative temporary seat-leg reservation hold with server quote")
+    public ResponseEntity<BookingDto.HoldResponse> createHold(
+            @Valid @RequestBody BookingDto.CreateHoldRequest request,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+            @AuthenticationPrincipal CustomUserDetails userDetails) {
+        return ResponseEntity.ok(reservationHoldService.createHold(request, userDetails.getId(), idempotencyKey));
+    }
+
+    @GetMapping("/holds/{holdId}")
+    @Operation(summary = "Inspect an owned reservation hold and remaining countdown")
+    public ResponseEntity<BookingDto.HoldResponse> getHold(
+            @PathVariable String holdId,
+            @AuthenticationPrincipal CustomUserDetails userDetails) {
+        return ResponseEntity.ok(reservationHoldService.getHold(holdId, userDetails.getId()));
+    }
+
+    @DeleteMapping("/holds/{holdId}")
+    @Operation(summary = "Release an owned reservation hold and free held seat legs")
+    public ResponseEntity<BookingDto.HoldResponse> releaseHold(
+            @PathVariable String holdId,
+            @AuthenticationPrincipal CustomUserDetails userDetails) {
+        return ResponseEntity.ok(reservationHoldService.releaseHold(holdId, userDetails.getId()));
+    }
+
     @PostMapping("/lock-seats")
-    @Operation(summary = "Temporarily lock selected seats for 5 minutes during checkout")
+    @Operation(summary = "Backward-compatible seat lock adapter creating an authoritative reservation hold")
     public ResponseEntity<TrainDto.LockSeatsResponse> lockSeats(
             @Valid @RequestBody TrainDto.LockSeatsRequest request,
             @AuthenticationPrincipal CustomUserDetails userDetails) {
@@ -36,11 +70,12 @@ public class BookingController {
     }
 
     @PostMapping
-    @Operation(summary = "Create and confirm train ticket booking with payment")
+    @Operation(summary = "Idempotently confirm a ticket booking from a reservation hold or direct selection")
     public ResponseEntity<BookingDto.BookingResponse> createBooking(
             @Valid @RequestBody BookingDto.CreateBookingRequest request,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
             @AuthenticationPrincipal CustomUserDetails userDetails) {
-        return ResponseEntity.ok(bookingService.createBooking(request, userDetails.getId()));
+        return ResponseEntity.ok(bookingService.createBooking(request, userDetails.getId(), idempotencyKey));
     }
 
     @GetMapping("/pnr/{pnr}")

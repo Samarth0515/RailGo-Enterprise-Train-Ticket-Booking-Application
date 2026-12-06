@@ -2,9 +2,13 @@ package com.railgo.dto;
 
 import com.railgo.entity.BookingStatus;
 import com.railgo.entity.CoachType;
+import com.railgo.entity.HoldStatus;
 import com.railgo.entity.PaymentMethod;
 import com.railgo.entity.SeatType;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
 import lombok.*;
@@ -41,6 +45,10 @@ public class BookingDto {
         private PaymentMethod paymentMethod;
 
         private String paymentReference;
+
+        private String holdId;
+
+        private String idempotencyKey;
     }
 
     @Data
@@ -48,13 +56,15 @@ public class BookingDto {
     @AllArgsConstructor
     @Builder
     public static class PassengerRequest {
-        @NotNull(message = "Passenger name is required")
+        @NotBlank(message = "Passenger name is required")
         private String name;
 
         @NotNull(message = "Age is required")
+        @Min(value = 1, message = "Age must be at least 1")
+        @Max(value = 120, message = "Age cannot exceed 120")
         private Integer age;
 
-        @NotNull(message = "Gender is required")
+        @NotBlank(message = "Gender is required")
         private String gender;
 
         private String seatPreference;
@@ -101,6 +111,12 @@ public class BookingDto {
         private Double reservationFee;
         private Double gst;
         private Double totalAmount;
+        private Long baseFareMinor;
+        private Long reservationFeeMinor;
+        private Long gstMinor;
+        private Long totalAmountMinor;
+        private String farePolicyVersion;
+        private String holdId;
         private Double cancellationRefund;
         private LocalDateTime cancelledAt;
 
@@ -146,5 +162,117 @@ public class BookingDto {
         private Double cancellationFee;
         private Double refundAmount;
         private String message;
+    }
+
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    @Builder
+    public static class FareQuoteRequest {
+        @NotNull(message = "Schedule ID is required")
+        private Long scheduleId;
+
+        @NotNull(message = "Origin station ID is required")
+        private Long fromStationId;
+
+        @NotNull(message = "Destination station ID is required")
+        private Long toStationId;
+
+        @NotNull(message = "Coach type is required")
+        private CoachType coachType;
+
+        @NotNull(message = "Passenger count is required")
+        @Min(value = 1, message = "At least 1 passenger is required")
+        private Integer passengerCount;
+    }
+
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    @Builder
+    public static class FareQuoteResponse {
+        private Long scheduleId;
+        private String trainNumber;
+        private String fromStationCode;
+        private String toStationCode;
+        private CoachType coachType;
+        private String classCode;
+        private Integer passengerCount;
+        private Double distanceKm;
+        private String policyVersion;
+        private Double baseFare;
+        private Double reservationFee;
+        private Double gst;
+        private Double totalAmount;
+        private Long baseFareMinor;
+        private Long reservationFeeMinor;
+        private Long gstMinor;
+        private Long totalAmountMinor;
+        private Instant quotedAt;
+        private Instant validUntil;
+    }
+
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    @Builder
+    public static class CreateHoldRequest {
+        @NotNull(message = "Schedule ID is required")
+        private Long scheduleId;
+
+        @NotNull(message = "Origin station ID is required")
+        private Long fromStationId;
+
+        @NotNull(message = "Destination station ID is required")
+        private Long toStationId;
+
+        @NotNull(message = "Coach type is required")
+        private CoachType coachType;
+
+        private List<Long> seatIds;
+
+        private Integer seatCount;
+
+        private String seatPreference;
+
+        private String idempotencyKey;
+    }
+
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    @Builder
+    public static class HoldItemResponse {
+        private Long seatId;
+        private String coachNumber;
+        private Integer seatNumber;
+        private SeatType seatType;
+    }
+
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    @Builder
+    public static class HoldResponse {
+        private String holdId;
+        private Long scheduleId;
+        private Long trainId;
+        private String trainNumber;
+        private String trainName;
+        private Long fromStationId;
+        private String fromStationCode;
+        private Long toStationId;
+        private String toStationCode;
+        private Integer fromStopNumber;
+        private Integer toStopNumber;
+        private CoachType coachType;
+        private String classCode;
+        private Integer routeVersion;
+        private Integer seatCount;
+        private HoldStatus status;
+        private Instant expiresAt;
+        private long remainingSeconds;
+        private List<HoldItemResponse> seats;
+        private FareQuoteResponse fareQuote;
     }
 }

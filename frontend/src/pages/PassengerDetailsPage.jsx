@@ -3,14 +3,17 @@ import { useNavigate } from 'react-router-dom';
 import { useBooking } from '../context/BookingContext';
 import { useAuth } from '../context/AuthContext';
 import { BookingStepIndicator } from '../components/booking/BookingStepIndicator';
+import { HoldCountdownBanner } from '../components/booking/HoldCountdownBanner';
 import { FareSummaryCard } from '../components/booking/FareSummaryCard';
+import { bookingService } from '../services/bookingService';
 import { Button } from '../components/common/Button';
 import { ArrowLeft, ArrowRight, User as UserIcon, Plus, Trash2 } from 'lucide-react';
 
 export const PassengerDetailsPage = () => {
   const navigate = useNavigate();
-  const { bookingState, updateBookingState } = useBooking();
+  const { bookingState, updateBookingState, resetSeats } = useBooking();
   const { user } = useAuth();
+  const [releasingHold, setReleasingHold] = useState(false);
 
   // Initialize passengers list from selected seats or user profile
   const [passengers, setPassengers] = useState(() => {
@@ -98,8 +101,36 @@ export const PassengerDetailsPage = () => {
     setPassengers(passengers.filter((_, i) => i !== index));
   };
 
+  const handleReleaseHoldAndReselect = async () => {
+    setReleasingHold(true);
+    try {
+      if (bookingState.holdId) {
+        await bookingService.releaseHold(bookingState.holdId);
+      }
+    } catch {
+      // Ignore already expired/released hold
+    } finally {
+      resetSeats();
+      setReleasingHold(false);
+      navigate('/booking/seats');
+    }
+  };
+
+  const isHoldExpired = Boolean(
+    bookingState.holdId &&
+    bookingState.holdExpiresAt &&
+    Date.parse(bookingState.holdExpiresAt) <= Date.now()
+  );
+
   const handleSubmit = (e) => {
     e.preventDefault();
+
+    if (isHoldExpired) {
+      alert('Your seat hold has expired. Please reselect your seats.');
+      resetSeats();
+      navigate('/booking/seats');
+      return;
+    }
 
     for (const p of passengers) {
       if (!p.name.trim()) {
@@ -112,23 +143,11 @@ export const PassengerDetailsPage = () => {
       }
     }
 
-    // Recalculate fare for total passengers
-    const count = passengers.length;
-    const baseRate = bookingState.totalFarePerPassenger || 750;
-    const baseFare = Math.round((baseRate * 0.8) * count);
-    const reservationFee = 40 * count;
-    const isAc = bookingState.coachType?.includes('AC') || bookingState.classCode?.includes('A') || bookingState.classCode === 'CC';
-    const gst = isAc ? Math.round((baseFare + reservationFee) * 0.05) : 0;
-    const totalAmount = baseFare + reservationFee + gst;
-
+    // Preserve authoritative server quote tied to active hold
     updateBookingState({
       passengers,
       contactMobile,
       contactEmail,
-      baseFare,
-      reservationFee,
-      gst,
-      totalAmount,
     });
 
     navigate('/booking/review');
@@ -146,6 +165,15 @@ export const PassengerDetailsPage = () => {
 
       <BookingStepIndicator currentStep={2} />
 
+      <HoldCountdownBanner
+        holdId={bookingState.holdId}
+        holdExpiresAt={bookingState.holdExpiresAt}
+        farePolicyVersion={bookingState.farePolicyVersion}
+        releasing={releasingHold}
+        onRelease={handleReleaseHoldAndReselect}
+        onReselect={handleReleaseHoldAndReselect}
+      />
+
       <form onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         {/* Left Form: Passenger Cards */}
         <div className="lg:col-span-8 space-y-6">
@@ -155,6 +183,7 @@ export const PassengerDetailsPage = () => {
                 <h3 className="text-base font-bold text-slate-900 tracking-tight">Passenger Details</h3>
                 <p className="text-xs text-slate-500 mt-0.5">Please ensure names match your government photo identity proof.</p>
               </div>
+              {!bookingState.holdId && (
               <button
                 type="button"
                 onClick={handleAddPassenger}
@@ -163,6 +192,7 @@ export const PassengerDetailsPage = () => {
                 <Plus className="w-3.5 h-3.5" />
                 <span>Add Passenger</span>
               </button>
+              )}
             </div>
 
             {/* Passenger Rows */}
@@ -184,7 +214,7 @@ export const PassengerDetailsPage = () => {
                       </span>
                     )}
 
-                    {passengers.length > 1 && (
+                    {!bookingState.holdId && passengers.length > 1 && (
                       <button
                         type="button"
                         onClick={() => handleRemovePassenger(idx)}

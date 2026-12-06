@@ -179,7 +179,10 @@ public class TrainDto {
     public static class LockSeatsResponse {
         private boolean success;
         private String message;
+        private String holdId;
+        private Instant expiresAt;
         private List<Long> lockedSeatIds;
         private int lockDurationSeconds;
+        private BookingDto.FareQuoteResponse fareQuote;
     }
 }
