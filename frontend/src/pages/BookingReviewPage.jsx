@@ -4,24 +4,66 @@ import { useBooking } from '../context/BookingContext';
 import { useAuth } from '../context/AuthContext';
 import { bookingService } from '../services/bookingService';
 import { BookingStepIndicator } from '../components/booking/BookingStepIndicator';
+import { HoldCountdownBanner } from '../components/booking/HoldCountdownBanner';
 import { MockPaymentModal } from '../components/booking/MockPaymentModal';
 import { Button } from '../components/common/Button';
 import { Train, Clock, User, ShieldCheck, ArrowLeft, ArrowRight, AlertCircle } from 'lucide-react';
 
 export const BookingReviewPage = () => {
   const navigate = useNavigate();
-  const { bookingState, updateBookingState, clearBooking } = useBooking();
+  const { bookingState, updateBookingState, clearBooking, resetSeats } = useBooking();
   const { isAuthenticated } = useAuth();
 
   const [showPaymentModal, setShowPaymentModal] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+  const [holdStatus, setHoldStatus] = useState('ACTIVE');
+  const [releasingHold, setReleasingHold] = useState(false);
 
   useEffect(() => {
     if (!bookingState.scheduleId || !bookingState.passengers?.length) {
       navigate('/');
+      return;
     }
-  }, [bookingState.scheduleId, bookingState.passengers, navigate]);
+    if (bookingState.holdId) {
+      bookingService.getHold(bookingState.holdId)
+        .then((hold) => {
+          setHoldStatus(hold.status);
+          if (hold.fareQuote) {
+            updateBookingState({
+              holdExpiresAt: hold.expiresAt,
+              baseFare: hold.fareQuote.baseFare,
+              reservationFee: hold.fareQuote.reservationFee,
+              gst: hold.fareQuote.gst,
+              totalAmount: hold.fareQuote.totalAmount,
+              farePolicyVersion: hold.fareQuote.policyVersion || bookingState.farePolicyVersion,
+            });
+          }
+        })
+        .catch(() => setHoldStatus('EXPIRED'));
+    }
+  }, [bookingState.scheduleId, bookingState.passengers?.length, bookingState.holdId, navigate]);
+
+  const isHoldExpired = Boolean(
+    bookingState.holdId &&
+    (holdStatus === 'EXPIRED' || holdStatus === 'RELEASED' ||
+      (bookingState.holdExpiresAt && Date.parse(bookingState.holdExpiresAt) <= Date.now()))
+  );
+
+  const handleReleaseHoldAndReselect = async () => {
+    setReleasingHold(true);
+    try {
+      if (bookingState.holdId) {
+        await bookingService.releaseHold(bookingState.holdId);
+      }
+    } catch {
+      // Ignore already expired/released hold
+    } finally {
+      resetSeats();
+      setReleasingHold(false);
+      navigate('/booking/seats');
+    }
+  };
 
   const handlePaymentSuccess = async (paymentData) => {
     setShowPaymentModal(false);
@@ -29,11 +71,19 @@ export const BookingReviewPage = () => {
     setErrorMessage('');
 
     try {
+      const idempotencyKey = bookingState.bookingIdempotencyKey || (
+        (typeof crypto !== 'undefined' && crypto.randomUUID)
+          ? `book-${crypto.randomUUID()}`
+          : `book-${Date.now()}-${Math.random().toString(36).slice(2)}`
+      );
+
       const payload = {
         scheduleId: bookingState.scheduleId,
         fromStationId: bookingState.fromStation.id,
         toStationId: bookingState.toStation.id,
         coachType: bookingState.coachType,
+        holdId: bookingState.holdId || null,
+        idempotencyKey,
         passengers: bookingState.passengers.map(p => ({
           name: p.name,
           age: p.age,
@@ -47,16 +97,18 @@ export const BookingReviewPage = () => {
         paymentReference: paymentData.paymentReference,
       };
 
-      const response = await bookingService.createBooking(payload);
+      const response = await bookingService.createBooking(payload, idempotencyKey);
 
       // Successfully confirmed booking - clear booking session so new bookings start with 0 seats
       clearBooking();
       navigate(`/booking/confirmation/${response.pnr}`, { state: { booking: response } });
     } catch (err) {
       console.error('Booking submission error:', err);
-      setErrorMessage(
-        err.response?.data?.message || 'Booking transaction failed. The selected seat may have just expired or been taken.'
-      );
+      const msg = err.response?.data?.message || 'Booking transaction failed. The selected hold may have expired or been taken.';
+      setErrorMessage(msg);
+      if (msg.toLowerCase().includes('expired') || msg.toLowerCase().includes('released')) {
+        setHoldStatus('EXPIRED');
+      }
     } finally {
       setSubmitting(false);
     }
@@ -73,6 +125,16 @@ export const BookingReviewPage = () => {
       </button>
 
       <BookingStepIndicator currentStep={3} />
+
+      <HoldCountdownBanner
+        holdId={bookingState.holdId}
+        holdExpiresAt={bookingState.holdExpiresAt}
+        farePolicyVersion={bookingState.farePolicyVersion}
+        holdStatus={holdStatus}
+        releasing={releasingHold}
+        onRelease={handleReleaseHoldAndReselect}
+        onReselect={handleReleaseHoldAndReselect}
+      />
 
       {errorMessage && (
         <div className="bg-rose-50 border border-rose-200 text-rose-800 px-4 py-3 rounded-2xl flex items-center gap-3 text-xs">
@@ -195,13 +257,14 @@ export const BookingReviewPage = () => {
             <Button
               onClick={() => setShowPaymentModal(true)}
               loading={submitting}
+              disabled={isHoldExpired}
               variant="primary"
               size="lg"
               fullWidth
               className="rounded-2xl shadow-md text-base"
             >
-              <span>Continue to Payment</span>
-              <ArrowRight className="w-4 h-4 ml-1.5" />
+              <span>{isHoldExpired ? 'Hold Expired — Reselect Seats' : 'Continue to Payment'}</span>
+              {!isHoldExpired && <ArrowRight className="w-4 h-4 ml-1.5" />}
             </Button>
 
             <div className="flex items-center justify-center gap-1.5 text-slate-400 text-xs text-center pt-2">

@@ -60,6 +60,10 @@ class PassengerIsolationSecurityTest {
     @Autowired private TrainScheduleRepository trainScheduleRepository;
     @Autowired private SeatLegInventoryRepository seatLegInventoryRepository;
     @Autowired private BookingRepository bookingRepository;
+    @Autowired private ReservationHoldRepository reservationHoldRepository;
+    @Autowired private BookingIdempotencyRecordRepository bookingIdempotencyRecordRepository;
+    @Autowired private BookingAuditEventRepository bookingAuditEventRepository;
+    @Autowired private NotificationOutboxRepository notificationOutboxRepository;
     @Autowired private PaymentRepository paymentRepository;
     @Autowired private NotificationRepository notificationRepository;
     @Autowired private RefreshSessionRepository refreshSessionRepository;
@@ -74,9 +78,13 @@ class PassengerIsolationSecurityTest {
     @BeforeEach
     void setupFixture() {
         refreshSessionRepository.deleteAll();
+        notificationOutboxRepository.deleteAll();
         notificationRepository.deleteAll();
         paymentRepository.deleteAll();
+        bookingAuditEventRepository.deleteAll();
+        bookingIdempotencyRecordRepository.deleteAll();
         seatLegInventoryRepository.deleteAll();
+        reservationHoldRepository.deleteAll();
         bookingRepository.deleteAll();
         trainScheduleRepository.deleteAll();
         seatRepository.deleteAll();

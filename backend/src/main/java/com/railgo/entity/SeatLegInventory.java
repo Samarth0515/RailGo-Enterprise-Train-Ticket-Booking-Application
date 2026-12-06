@@ -52,6 +52,9 @@ public class SeatLegInventory {
     @Column(name = "locked_by_user_id")
     private Long lockedByUserId;
 
+    @Column(name = "hold_id", length = 64)
+    private String holdId;
+
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "booking_id")
     private Booking booking;

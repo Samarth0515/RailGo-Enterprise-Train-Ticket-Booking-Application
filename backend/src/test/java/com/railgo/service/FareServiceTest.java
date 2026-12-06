@@ -54,4 +54,15 @@ class FareServiceTest {
         // 3A fee is 180.0 -> refund = 1615 - 180 = 1435.0
         assertEquals(1435.0, refund, 0.05);
     }
+
+    @Test
+    @DisplayName("Should expose exact BigDecimal minor-unit paise totals and policy version")
+    void testMinorUnitPrecision() {
+        ReflectionTestUtils.setField(fareService, "farePolicyVersion", "2026.1");
+        FareService.FareBreakdown b = fareService.calculateFare(466.0, CoachType.TWO_TIER_AC, 1);
+
+        assertEquals("2026.1", b.getPolicyVersion());
+        assertEquals(b.getTotalFareMinor(), b.getBaseFareMinor() + b.getReservationFeeMinor() + b.getGstMinor());
+        assertEquals(FareService.minorToMajorDouble(b.getTotalFareMinor()), b.getTotalFare(), 0.001);
+    }
 }

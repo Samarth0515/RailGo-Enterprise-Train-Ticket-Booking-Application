@@ -31,7 +31,7 @@ public class GlobalExceptionHandler {
         return buildResponse(HttpStatus.BAD_REQUEST, ex.getMessage(), request.getRequestURI());
     }
 
-    @ExceptionHandler({SeatUnavailableException.class, DoubleBookingException.class})
+    @ExceptionHandler({SeatUnavailableException.class, DoubleBookingException.class, ConflictException.class})
     public ResponseEntity<Map<String, Object>> handleConflict(RuntimeException ex, HttpServletRequest request) {
         return buildResponse(HttpStatus.CONFLICT, ex.getMessage(), request.getRequestURI());
     }

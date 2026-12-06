@@ -41,4 +41,7 @@ public class Passenger {
 
     @Enumerated(EnumType.STRING)
     private SeatType allocatedSeatType; // e.g. LOWER, UPPER
+
+    @Column(name = "seat_id")
+    private Long seatId;
 }

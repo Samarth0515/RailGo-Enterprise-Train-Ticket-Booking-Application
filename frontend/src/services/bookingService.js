@@ -1,6 +1,27 @@
 import api from '../utils/api';
 
 export const bookingService = {
+  async getQuote(payload) {
+    const res = await api.post('/bookings/quotes', payload);
+    return res.data;
+  },
+
+  async createHold(payload, idempotencyKey = null) {
+    const headers = idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {};
+    const res = await api.post('/bookings/holds', payload, { headers });
+    return res.data;
+  },
+
+  async getHold(holdId) {
+    const res = await api.get(`/bookings/holds/${encodeURIComponent(holdId)}`);
+    return res.data;
+  },
+
+  async releaseHold(holdId) {
+    const res = await api.delete(`/bookings/holds/${encodeURIComponent(holdId)}`);
+    return res.data;
+  },
+
   async lockSeats(scheduleId, seatIds, segment = {}) {
     const payload = { scheduleId, seatIds };
     if (segment.fromStationId != null) payload.fromStationId = segment.fromStationId;
@@ -10,8 +31,9 @@ export const bookingService = {
     return res.data;
   },
 
-  async createBooking(data) {
-    const res = await api.post('/bookings', data);
+  async createBooking(data, idempotencyKey = null) {
+    const headers = idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {};
+    const res = await api.post('/bookings', data, { headers });
     return res.data;
   },
 

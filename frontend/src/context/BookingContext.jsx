@@ -23,6 +23,10 @@ const createEmptyBookingState = (ownerUserId = null) => ({
   classDisplayName: '',
   totalFarePerPassenger: 0,
   selectedSeats: [],
+  holdId: null,
+  holdExpiresAt: null,
+  farePolicyVersion: '',
+  bookingIdempotencyKey: '',
   passengers: [], // Kept in memory only, never persisted to browser storage
   contactMobile: '',
   contactEmail: '',
@@ -131,6 +135,10 @@ export const BookingProvider = ({ children }) => {
     setBookingState((prev) => ({
       ...prev,
       selectedSeats: [],
+      holdId: null,
+      holdExpiresAt: null,
+      farePolicyVersion: '',
+      bookingIdempotencyKey: '',
       passengers: [],
       baseFare: 0,
       reservationFee: 0,

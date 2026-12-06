@@ -17,7 +17,7 @@ A full-stack demonstration **Train Ticket Booking Platform** built with **Spring
 
 - **Backend (`backend/`)**: Spring Boot 3.3.4 layered monolith (`controller`, `service`, `repository`, `entity`, `dto`, `security`, `config`), Flyway schema migrations (`src/main/resources/db/migration/`), and OpenPDF ticket rendering.
 - **Frontend (`frontend/`)**: React 18 SPA bundled with Vite, Tailwind CSS, Axios, and React Router.
-- **Core Tables**: `users`, `refresh_sessions`, `stations`, `trains`, `train_stops`, `coaches`, `seats`, `train_schedules`, `seat_leg_inventories`, `bookings`, `passengers`, `payments`, `notifications`, `admin_audit_logs`, `booking_migration_quarantine`, `legacy_seat_inventory_backup`.
+- **Core Tables**: `users`, `refresh_sessions`, `stations`, `trains`, `train_stops`, `coaches`, `seats`, `train_schedules`, `seat_leg_inventories`, `reservation_holds`, `reservation_hold_items`, `booking_idempotency_records`, `booking_audit_events`, `notification_outbox`, `bookings`, `passengers`, `payments`, `notifications`, `admin_audit_logs`, `booking_migration_quarantine`, `legacy_seat_inventory_backup`.
 
 ### Authentication & Isolation Model (Phase 1)
 - Short-lived JWT access tokens (`purpose=access`, `iss`, `aud`, `tv`, `fam`, subject = `userId`) are held **in frontend memory only** (`localStorage` is never used for tokens or user PII).

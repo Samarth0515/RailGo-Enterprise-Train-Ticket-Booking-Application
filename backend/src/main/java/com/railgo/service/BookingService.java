@@ -1,18 +1,24 @@
 package com.railgo.service;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.railgo.dto.BookingDto;
 import com.railgo.dto.TrainDto;
 import com.railgo.entity.*;
 import com.railgo.exception.BadRequestException;
+import com.railgo.exception.ConflictException;
 import com.railgo.exception.ResourceNotFoundException;
 import com.railgo.exception.SeatUnavailableException;
 import com.railgo.repository.*;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.security.SecureRandom;
 import java.time.Instant;
@@ -22,106 +28,199 @@ import java.util.*;
 import java.util.stream.Collectors;
 
 @Service
-@RequiredArgsConstructor
 @Slf4j
 public class BookingService {
+
+    public static final String OP_CONFIRM_BOOKING = "CONFIRM_BOOKING";
 
     private final BookingRepository bookingRepository;
     private final TrainScheduleRepository trainScheduleRepository;
     private final StationRepository stationRepository;
     private final SeatRepository seatRepository;
     private final SeatLegInventoryRepository seatLegInventoryRepository;
+    private final ReservationHoldRepository reservationHoldRepository;
+    private final BookingIdempotencyRecordRepository idempotencyRepository;
+    private final BookingAuditEventRepository auditEventRepository;
     private final PaymentRepository paymentRepository;
-    private final NotificationRepository notificationRepository;
     private final UserRepository userRepository;
     private final FareService fareService;
     private final TrainStopRepository trainStopRepository;
     private final RailwayTimeSupport railwayTimeSupport;
+    private final ReservationHoldService reservationHoldService;
+    private final BookingPaymentAdapter bookingPaymentAdapter;
+    private final NotificationOutboxService notificationOutboxService;
+    private final DeadlockRetryHelper deadlockRetryHelper;
+    private final ObjectMapper objectMapper;
+    private final TransactionTemplate requiresNewTx;
 
     @Value("${app.booking.seat-lock-timeout-minutes:5}")
     private int seatLockTimeoutMinutes;
+
+    @Value("${app.booking.max-passengers:6}")
+    private int maxPassengers;
 
     @Value("${app.scheduler.enabled:true}")
     private boolean schedulerEnabled;
 
     private static final SecureRandom RANDOM = new SecureRandom();
 
-    @Transactional
+    public BookingService(
+            BookingRepository bookingRepository,
+            TrainScheduleRepository trainScheduleRepository,
+            StationRepository stationRepository,
+            SeatRepository seatRepository,
+            SeatLegInventoryRepository seatLegInventoryRepository,
+            ReservationHoldRepository reservationHoldRepository,
+            BookingIdempotencyRecordRepository idempotencyRepository,
+            BookingAuditEventRepository auditEventRepository,
+            PaymentRepository paymentRepository,
+            UserRepository userRepository,
+            FareService fareService,
+            TrainStopRepository trainStopRepository,
+            RailwayTimeSupport railwayTimeSupport,
+            ReservationHoldService reservationHoldService,
+            BookingPaymentAdapter bookingPaymentAdapter,
+            NotificationOutboxService notificationOutboxService,
+            DeadlockRetryHelper deadlockRetryHelper,
+            ObjectMapper objectMapper,
+            PlatformTransactionManager transactionManager) {
+        this.bookingRepository = bookingRepository;
+        this.trainScheduleRepository = trainScheduleRepository;
+        this.stationRepository = stationRepository;
+        this.seatRepository = seatRepository;
+        this.seatLegInventoryRepository = seatLegInventoryRepository;
+        this.reservationHoldRepository = reservationHoldRepository;
+        this.idempotencyRepository = idempotencyRepository;
+        this.auditEventRepository = auditEventRepository;
+        this.paymentRepository = paymentRepository;
+        this.userRepository = userRepository;
+        this.fareService = fareService;
+        this.trainStopRepository = trainStopRepository;
+        this.railwayTimeSupport = railwayTimeSupport;
+        this.reservationHoldService = reservationHoldService;
+        this.bookingPaymentAdapter = bookingPaymentAdapter;
+        this.notificationOutboxService = notificationOutboxService;
+        this.deadlockRetryHelper = deadlockRetryHelper;
+        this.objectMapper = objectMapper;
+        this.requiresNewTx = new TransactionTemplate(transactionManager);
+        this.requiresNewTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    }
+
+    /**
+     * Backward-compatible seat lock endpoint delegating directly to the canonical
+     * ReservationHoldService so no check can ever be bypassed.
+     */
     public TrainDto.LockSeatsResponse lockSeats(TrainDto.LockSeatsRequest request, Long userId) {
         if (request.getScheduleId() == null || request.getSeatIds() == null || request.getSeatIds().isEmpty()) {
             throw new BadRequestException("scheduleId and at least one seatId are required");
         }
-
-        List<Long> distinctSeatIds = request.getSeatIds().stream()
-                .filter(Objects::nonNull)
-                .distinct()
-                .sorted()
-                .toList();
-        if (distinctSeatIds.isEmpty()) {
-            throw new BadRequestException("At least one valid seatId is required");
-        }
-
         TrainSchedule schedule = trainScheduleRepository.findById(request.getScheduleId())
                 .orElseThrow(() -> new ResourceNotFoundException("Schedule not found with id: " + request.getScheduleId()));
-
         Train train = schedule.getTrain();
-        validateScheduleAndTrainOpen(schedule, train);
 
-        StopSegment segment = resolveAndValidateSegment(schedule, train, request.getFromStationId(), request.getToStationId());
-        int fromSeq = segment.fromStop().getStopNumber();
-        int toSeq = segment.toStop().getStopNumber();
-        int requiredLegs = toSeq - fromSeq;
-
-        List<Seat> requestedSeats = seatRepository.findAllById(distinctSeatIds);
-        if (requestedSeats.size() != distinctSeatIds.size()) {
-            throw new BadRequestException("Some selected seats do not exist");
-        }
-        for (Seat seat : requestedSeats) {
-            if (!Objects.equals(seat.getCoach().getTrain().getId(), train.getId())) {
-                throw new BadRequestException("Seat " + seat.getId() + " does not belong to this train");
+        Long fromStationId = request.getFromStationId();
+        Long toStationId = request.getToStationId();
+        if (fromStationId == null || toStationId == null) {
+            List<TrainStop> stops = trainStopRepository.findByTrainOrderByStopNumberAsc(train);
+            if (stops.size() < 2) {
+                throw new BadRequestException("Train route has fewer than 2 stops");
             }
-            if (request.getCoachType() != null && seat.getCoach().getCoachType() != request.getCoachType()) {
-                throw new BadRequestException("Seat " + seat.getCoach().getCoachNumber() + "-" + seat.getSeatNumber() + " does not belong to requested class " + request.getCoachType().getCode());
-            }
+            fromStationId = stops.get(0).getStation().getId();
+            toStationId = stops.get(stops.size() - 1).getStation().getId();
         }
 
-        List<SeatLegInventory> legRows = seatLegInventoryRepository.findWithLockByScheduleAndSeatIdsAndLegRange(
-                schedule, distinctSeatIds, fromSeq, toSeq);
-
-        if (legRows.size() != distinctSeatIds.size() * requiredLegs) {
-            throw new BadRequestException("Seat-leg inventory is incomplete for this schedule segment");
+        CoachType coachType = request.getCoachType();
+        if (coachType == null) {
+            Long firstSeatId = request.getSeatIds().stream().filter(Objects::nonNull).findFirst()
+                    .orElseThrow(() -> new BadRequestException("At least one valid seatId is required"));
+            Seat firstSeat = seatRepository.findById(firstSeatId)
+                    .orElseThrow(() -> new BadRequestException("Seat not found: " + firstSeatId));
+            if (!Objects.equals(firstSeat.getCoach().getTrain().getId(), train.getId())) {
+                throw new BadRequestException("Seat " + firstSeatId + " does not belong to this train");
+            }
+            coachType = firstSeat.getCoach().getCoachType();
         }
 
-        LocalDateTime now = railwayTimeSupport.nowDateTime();
-        LocalDateTime lockExpiry = now.plusMinutes(seatLockTimeoutMinutes);
-
-        for (SeatLegInventory leg : legRows) {
-            if (leg.getStatus() == SeatLegStatus.BOOKED) {
-                throw new SeatUnavailableException("Seat " + leg.getSeat().getCoach().getCoachNumber() + "-" + leg.getSeat().getSeatNumber() + " is already booked on leg " + leg.getLegIndex());
-            }
-            if (leg.getStatus() == SeatLegStatus.HELD
-                    && leg.getLockedUntil() != null
-                    && leg.getLockedUntil().isAfter(now)
-                    && !Objects.equals(leg.getLockedByUserId(), userId)) {
-                throw new SeatUnavailableException("Seat " + leg.getSeat().getCoach().getCoachNumber() + "-" + leg.getSeat().getSeatNumber() + " is currently held by another passenger. Please pick another seat or retry later.");
-            }
-            leg.setStatus(SeatLegStatus.HELD);
-            leg.setLockedUntil(lockExpiry);
-            leg.setLockedByUserId(userId);
-        }
-
-        seatLegInventoryRepository.saveAll(legRows);
+        BookingDto.HoldResponse hold = reservationHoldService.createHold(
+                BookingDto.CreateHoldRequest.builder()
+                        .scheduleId(schedule.getId())
+                        .fromStationId(fromStationId)
+                        .toStationId(toStationId)
+                        .coachType(coachType)
+                        .seatIds(request.getSeatIds())
+                        .build(),
+                userId,
+                null
+        );
 
         return TrainDto.LockSeatsResponse.builder()
                 .success(true)
-                .message("Seats temporarily locked for " + seatLockTimeoutMinutes + " minutes")
-                .lockedSeatIds(distinctSeatIds)
-                .lockDurationSeconds(seatLockTimeoutMinutes * 60)
+                .message("Seats held for " + seatLockTimeoutMinutes + " minutes")
+                .holdId(hold.getHoldId())
+                .expiresAt(hold.getExpiresAt())
+                .lockedSeatIds(hold.getSeats().stream().map(BookingDto.HoldItemResponse::getSeatId).toList())
+                .lockDurationSeconds((int) hold.getRemainingSeconds())
+                .fareQuote(hold.getFareQuote())
                 .build();
     }
 
-    @Transactional
     public BookingDto.BookingResponse createBooking(BookingDto.CreateBookingRequest request, Long userId) {
+        return createBooking(request, userId, null);
+    }
+
+    public BookingDto.BookingResponse createBooking(
+            BookingDto.CreateBookingRequest request,
+            Long userId,
+            String headerIdempotencyKey) {
+
+        validatePassengerPayload(request);
+        String idemKey = resolveIdempotencyKey(headerIdempotencyKey, request.getIdempotencyKey());
+        String fingerprint = computeBookingFingerprint(request);
+
+        if (idemKey != null) {
+            Optional<BookingIdempotencyRecord> existing = idempotencyRepository
+                    .findByActorUserIdAndOperationAndIdempotencyKey(userId, OP_CONFIRM_BOOKING, idemKey);
+            if (existing.isPresent()) {
+                return resolveIdempotentBookingReplay(existing.get(), fingerprint);
+            }
+        }
+
+        try {
+            return deadlockRetryHelper.executeWithDeadlockRetry(() ->
+                    requiresNewTx.execute(txStatus -> createBookingInternal(request, userId, idemKey, fingerprint))
+            );
+        } catch (HoldExpiredInternalException expiredEx) {
+            if (expiredEx.holdEntityId != null) {
+                reservationHoldService.markHoldExpiredInNewTx(expiredEx.holdEntityId);
+            }
+            throw new ConflictException("Reservation hold has expired. Please select seats again.");
+        } catch (DataIntegrityViolationException | ConflictException | SeatUnavailableException ex) {
+            // Re-check outside the rolled-back REPEATABLE_READ snapshot so concurrent idempotent retries always converge
+            if (idemKey != null) {
+                Optional<BookingIdempotencyRecord> winner = idempotencyRepository
+                        .findByActorUserIdAndOperationAndIdempotencyKey(userId, OP_CONFIRM_BOOKING, idemKey);
+                if (winner.isPresent()) {
+                    return resolveIdempotentBookingReplay(winner.get(), fingerprint);
+                }
+            }
+            throw ex;
+        }
+    }
+
+    private BookingDto.BookingResponse createBookingInternal(
+            BookingDto.CreateBookingRequest request,
+            Long userId,
+            String idemKey,
+            String fingerprint) {
+
+        if (idemKey != null) {
+            Optional<BookingIdempotencyRecord> existing = idempotencyRepository
+                    .findByActorUserIdAndOperationAndIdempotencyKey(userId, OP_CONFIRM_BOOKING, idemKey);
+            if (existing.isPresent()) {
+                return resolveIdempotentBookingReplay(existing.get(), fingerprint);
+            }
+        }
+
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("User not found with id: " + userId));
 
@@ -147,69 +246,218 @@ public class BookingService {
         int toSeq = toStop.getStopNumber();
         int requiredLegs = toSeq - fromSeq;
 
-        double distanceKm = Math.abs(toStop.getDistanceFromSourceKm() - fromStop.getDistanceFromSourceKm());
-        FareService.FareBreakdown fare = fareService.calculateFare(distanceKm, request.getCoachType(), request.getPassengers().size());
+        Instant nowInstant = railwayTimeSupport.nowInstant();
+        LocalDateTime nowLocal = railwayTimeSupport.nowDateTime();
 
-        LocalDateTime now = railwayTimeSupport.nowDateTime();
+        ReservationHold lockedHold = null;
+        List<Seat> allocatedSeatsForPassengers;
+        List<SeatLegInventory> legsToConfirm = new ArrayList<>();
+        long baseFareMinor;
+        long reservationFeeMinor;
+        long gstMinor;
+        long totalAmountMinor;
+        String policyVersion;
 
-        // Collect & validate explicit seat selections in deterministic sorted lock order
-        List<Long> explicitSeatIds = request.getPassengers().stream()
-                .map(BookingDto.PassengerRequest::getSeatId)
-                .filter(Objects::nonNull)
-                .toList();
-        Set<Long> uniqueExplicitIds = new HashSet<>(explicitSeatIds);
-        if (uniqueExplicitIds.size() != explicitSeatIds.size()) {
-            throw new BadRequestException("Duplicate seat selections are not allowed within the same booking");
-        }
+        if (request.getHoldId() != null && !request.getHoldId().isBlank()) {
+            String requestedHoldId = request.getHoldId().trim();
+            lockedHold = reservationHoldRepository.findWithLockByHoldId(requestedHoldId)
+                    .orElseThrow(() -> new ResourceNotFoundException("Reservation hold not found: " + requestedHoldId));
 
-        Map<Long, Seat> seatById = new HashMap<>();
-        Map<Long, List<SeatLegInventory>> lockedLegsBySeatId = new HashMap<>();
-
-        if (!explicitSeatIds.isEmpty()) {
-            List<Long> sortedIds = uniqueExplicitIds.stream().sorted().toList();
-            List<Seat> seats = seatRepository.findAllById(sortedIds);
-            if (seats.size() != sortedIds.size()) {
-                throw new ResourceNotFoundException("One or more requested seats do not exist");
+            if (!Objects.equals(lockedHold.getOwnerUserId(), userId)) {
+                throw new ResourceNotFoundException("Reservation hold not found: " + requestedHoldId);
             }
-            for (Seat s : seats) {
-                if (!Objects.equals(s.getCoach().getTrain().getId(), train.getId())) {
-                    throw new BadRequestException("Seat " + s.getId() + " does not belong to train #" + train.getTrainNumber());
-                }
-                if (s.getCoach().getCoachType() != request.getCoachType()) {
-                    throw new BadRequestException("Seat " + s.getCoach().getCoachNumber() + "-" + s.getSeatNumber() + " belongs to class " + s.getCoach().getCoachType().getCode() + ", not " + request.getCoachType().getCode());
-                }
-                seatById.put(s.getId(), s);
+            if (lockedHold.getStatus() == HoldStatus.RELEASED) {
+                throw new ConflictException("Reservation hold was already released. Please select seats again.");
+            }
+            if (lockedHold.getStatus() == HoldStatus.CONFIRMED) {
+                throw new ConflictException("Reservation hold has already been confirmed.");
+            }
+            if (lockedHold.getStatus() == HoldStatus.EXPIRED) {
+                throw new ConflictException("Reservation hold has expired. Please select seats again.");
+            }
+            if (!lockedHold.getExpiresAt().isAfter(nowInstant)) {
+                throw new HoldExpiredInternalException(lockedHold.getId());
             }
 
-            List<SeatLegInventory> explicitLegs = seatLegInventoryRepository.findWithLockByScheduleAndSeatIdsAndLegRange(
-                    schedule, sortedIds, fromSeq, toSeq);
-            Map<Long, List<SeatLegInventory>> grouped = explicitLegs.stream()
-                    .collect(Collectors.groupingBy(sli -> sli.getSeat().getId()));
+            if (!Objects.equals(lockedHold.getTrainSchedule().getId(), schedule.getId())
+                    || !Objects.equals(lockedHold.getFromStation().getId(), fromStation.getId())
+                    || !Objects.equals(lockedHold.getToStation().getId(), toStation.getId())
+                    || lockedHold.getCoachType() != request.getCoachType()
+                    || !Objects.equals(lockedHold.getRouteVersion(), train.getRouteVersion())) {
+                throw new BadRequestException("Booking request does not match the held schedule, segment, class, or route version");
+            }
+            if (request.getPassengers().size() != lockedHold.getSeatCount()) {
+                throw new BadRequestException("Passenger count (" + request.getPassengers().size()
+                        + ") must match held seat count (" + lockedHold.getSeatCount() + ")");
+            }
 
-            for (Long sid : sortedIds) {
-                Seat s = seatById.get(sid);
-                List<SeatLegInventory> sLegs = grouped.getOrDefault(sid, List.of());
-                if (sLegs.size() != requiredLegs) {
-                    throw new BadRequestException("Incomplete leg inventory for seat " + s.getCoach().getCoachNumber() + "-" + s.getSeatNumber());
+            Map<Long, Seat> heldSeatById = new LinkedHashMap<>();
+            for (ReservationHoldItem item : lockedHold.getItems()) {
+                heldSeatById.put(item.getSeat().getId(), item.getSeat());
+            }
+            List<Long> sortedHoldSeatIds = heldSeatById.keySet().stream().sorted().toList();
+
+            List<SeatLegInventory> holdLegs = seatLegInventoryRepository.findWithLockByScheduleAndSeatIdsAndLegRange(
+                    schedule, sortedHoldSeatIds, fromSeq, toSeq);
+            if (holdLegs.size() != sortedHoldSeatIds.size() * requiredLegs) {
+                throw new BadRequestException("Incomplete leg inventory for held seats");
+            }
+            for (SeatLegInventory leg : holdLegs) {
+                if (leg.getStatus() != SeatLegStatus.HELD || !Objects.equals(leg.getHoldId(), lockedHold.getHoldId())) {
+                    throw new SeatUnavailableException("Held seat inventory state changed; please create a new hold");
                 }
-                for (SeatLegInventory leg : sLegs) {
-                    if (leg.getStatus() == SeatLegStatus.BOOKED) {
-                        throw new SeatUnavailableException("Seat " + s.getSeatNumber() + " in coach " + s.getCoach().getCoachNumber() + " is already booked on this segment");
+            }
+            legsToConfirm.addAll(holdLegs);
+
+            // Match explicit passenger seatIds (if sent) against held seats without duplicates
+            List<Seat> orderedHoldSeats = lockedHold.getItems().stream()
+                    .sorted(Comparator.comparing(ReservationHoldItem::getCoachNumber).thenComparingInt(ReservationHoldItem::getSeatNumber))
+                    .map(ReservationHoldItem::getSeat)
+                    .toList();
+            Set<Long> usedHoldSeats = new HashSet<>();
+            allocatedSeatsForPassengers = new ArrayList<>();
+            int holdIdx = 0;
+
+            for (BookingDto.PassengerRequest pReq : request.getPassengers()) {
+                if (pReq.getSeatId() != null) {
+                    Seat match = heldSeatById.get(pReq.getSeatId());
+                    if (match == null) {
+                        throw new BadRequestException("Requested seatId " + pReq.getSeatId() + " is not part of hold " + requestedHoldId);
                     }
-                    if (leg.getStatus() == SeatLegStatus.HELD
-                            && leg.getLockedUntil() != null
-                            && leg.getLockedUntil().isAfter(now)
-                            && !Objects.equals(leg.getLockedByUserId(), userId)) {
-                        throw new SeatUnavailableException("Seat " + s.getCoach().getCoachNumber() + "-" + s.getSeatNumber() + " hold expired or was claimed by another passenger. Please re-select seats and retry.");
+                    if (!usedHoldSeats.add(match.getId())) {
+                        throw new BadRequestException("Duplicate seat assignment in booking request");
                     }
+                    allocatedSeatsForPassengers.add(match);
+                } else {
+                    while (holdIdx < orderedHoldSeats.size() && usedHoldSeats.contains(orderedHoldSeats.get(holdIdx).getId())) {
+                        holdIdx++;
+                    }
+                    if (holdIdx >= orderedHoldSeats.size()) {
+                        throw new IllegalStateException("Unable to map passenger to held seat");
+                    }
+                    Seat assigned = orderedHoldSeats.get(holdIdx++);
+                    usedHoldSeats.add(assigned.getId());
+                    allocatedSeatsForPassengers.add(assigned);
                 }
-                lockedLegsBySeatId.put(sid, sLegs);
+            }
+
+            baseFareMinor = lockedHold.getBaseFareMinor();
+            reservationFeeMinor = lockedHold.getReservationFeeMinor();
+            gstMinor = lockedHold.getGstMinor();
+            totalAmountMinor = lockedHold.getTotalAmountMinor();
+            policyVersion = lockedHold.getPolicyVersion();
+
+        } else {
+            // Backward-compatible direct booking path enforcing the exact same transactional invariants
+            double distanceKm = Math.abs(toStop.getDistanceFromSourceKm() - fromStop.getDistanceFromSourceKm());
+            FareService.FareBreakdown fare = fareService.calculateFare(distanceKm, request.getCoachType(), request.getPassengers().size());
+            baseFareMinor = fare.getBaseFareMinor();
+            reservationFeeMinor = fare.getReservationFeeMinor();
+            gstMinor = fare.getGstMinor();
+            totalAmountMinor = fare.getTotalFareMinor();
+            policyVersion = fare.getPolicyVersion();
+
+            List<Long> explicitSeatIds = request.getPassengers().stream()
+                    .map(BookingDto.PassengerRequest::getSeatId)
+                    .filter(Objects::nonNull)
+                    .toList();
+            Set<Long> uniqueExplicitIds = new HashSet<>(explicitSeatIds);
+            if (uniqueExplicitIds.size() != explicitSeatIds.size()) {
+                throw new BadRequestException("Duplicate seat selections are not allowed within the same booking");
+            }
+
+            Map<Long, Seat> seatById = new HashMap<>();
+            Map<Long, List<SeatLegInventory>> lockedLegsBySeatId = new HashMap<>();
+
+            if (!explicitSeatIds.isEmpty()) {
+                List<Long> sortedIds = uniqueExplicitIds.stream().sorted().toList();
+                List<Seat> seats = seatRepository.findAllById(sortedIds);
+                if (seats.size() != sortedIds.size()) {
+                    throw new ResourceNotFoundException("One or more requested seats do not exist");
+                }
+                for (Seat s : seats) {
+                    if (!Objects.equals(s.getCoach().getTrain().getId(), train.getId())) {
+                        throw new BadRequestException("Seat " + s.getId() + " does not belong to train #" + train.getTrainNumber());
+                    }
+                    if (s.getCoach().getCoachType() != request.getCoachType()) {
+                        throw new BadRequestException("Seat " + s.getCoach().getCoachNumber() + "-" + s.getSeatNumber()
+                                + " belongs to class " + s.getCoach().getCoachType().getCode() + ", not " + request.getCoachType().getCode());
+                    }
+                    seatById.put(s.getId(), s);
+                }
+
+                List<SeatLegInventory> explicitLegs = seatLegInventoryRepository.findWithLockByScheduleAndSeatIdsAndLegRange(
+                        schedule, sortedIds, fromSeq, toSeq);
+                Map<Long, List<SeatLegInventory>> grouped = explicitLegs.stream()
+                        .collect(Collectors.groupingBy(sli -> sli.getSeat().getId()));
+
+                for (Long sid : sortedIds) {
+                    Seat s = seatById.get(sid);
+                    List<SeatLegInventory> sLegs = grouped.getOrDefault(sid, List.of());
+                    if (sLegs.size() != requiredLegs) {
+                        throw new BadRequestException("Incomplete leg inventory for seat " + s.getCoach().getCoachNumber() + "-" + s.getSeatNumber());
+                    }
+                    for (SeatLegInventory leg : sLegs) {
+                        if (leg.getStatus() == SeatLegStatus.BOOKED) {
+                            throw new SeatUnavailableException("Seat " + s.getSeatNumber() + " in coach " + s.getCoach().getCoachNumber() + " is already booked on this segment");
+                        }
+                        if (leg.getStatus() == SeatLegStatus.HELD
+                                && leg.getLockedUntil() != null
+                                && leg.getLockedUntil().isAfter(nowLocal)
+                                && (!Objects.equals(leg.getLockedByUserId(), userId) || leg.getHoldId() != null)) {
+                            throw new SeatUnavailableException("Seat " + s.getCoach().getCoachNumber() + "-" + s.getSeatNumber()
+                                    + " is held by an active reservation hold. Provide matching holdId or pick another seat.");
+                        }
+                    }
+                    lockedLegsBySeatId.put(sid, sLegs);
+                }
+            }
+
+            List<Long> candidateAutoSeatIds = null;
+            int autoCursor = 0;
+            Set<Long> claimedSeatIdsInTx = new HashSet<>(uniqueExplicitIds);
+            allocatedSeatsForPassengers = new ArrayList<>();
+
+            for (BookingDto.PassengerRequest pReq : request.getPassengers()) {
+                if (pReq.getSeatId() != null) {
+                    allocatedSeatsForPassengers.add(seatById.get(pReq.getSeatId()));
+                    legsToConfirm.addAll(lockedLegsBySeatId.get(pReq.getSeatId()));
+                } else {
+                    if (candidateAutoSeatIds == null) {
+                        candidateAutoSeatIds = seatLegInventoryRepository.findAvailableSeatIdsAcrossLegs(
+                                schedule, train, request.getCoachType(), fromSeq, toSeq, requiredLegs, nowLocal);
+                    }
+                    Seat chosen = null;
+                    List<SeatLegInventory> chosenLegs = null;
+                    while (autoCursor < candidateAutoSeatIds.size()) {
+                        Long candSeatId = candidateAutoSeatIds.get(autoCursor++);
+                        if (claimedSeatIdsInTx.contains(candSeatId)) {
+                            continue;
+                        }
+                        Seat candSeat = seatRepository.findById(candSeatId).orElse(null);
+                        if (candSeat == null) {
+                            continue;
+                        }
+                        List<SeatLegInventory> candLegs = seatLegInventoryRepository.findWithLockByScheduleAndSeatAndLegRange(
+                                schedule, candSeat, fromSeq, toSeq);
+                        if (candLegs.size() == requiredLegs && candLegs.stream().allMatch(leg ->
+                                leg.getStatus() == SeatLegStatus.AVAILABLE
+                                        || (leg.getStatus() == SeatLegStatus.HELD
+                                        && (leg.getLockedUntil() == null || !leg.getLockedUntil().isAfter(nowLocal))))) {
+                            chosen = candSeat;
+                            chosenLegs = candLegs;
+                            claimedSeatIdsInTx.add(candSeatId);
+                            break;
+                        }
+                    }
+                    if (chosen == null || chosenLegs == null) {
+                        throw new SeatUnavailableException("No seats available across all segments in class " + request.getCoachType().getDisplayName());
+                    }
+                    allocatedSeatsForPassengers.add(chosen);
+                    legsToConfirm.addAll(chosenLegs);
+                }
             }
         }
-
-        // Resolve auto-allocated seats deterministically if any passenger did not specify a seatId
-        List<Long> candidateAutoSeatIds = null;
-        int autoCursor = 0;
 
         String pnr = generateUniquePnr();
         Booking booking = Booking.builder()
@@ -226,12 +474,18 @@ public class BookingService {
                 .toStopNumber(toSeq)
                 .departureInstant(segment.departureInstant())
                 .arrivalInstant(segment.arrivalInstant())
-                .bookingDate(now)
+                .bookingDate(nowLocal)
                 .status(BookingStatus.CONFIRMED)
-                .baseFare(fare.getBaseFare())
-                .reservationFee(fare.getReservationFee())
-                .gst(fare.getGst())
-                .totalAmount(fare.getTotalFare())
+                .baseFare(FareService.minorToMajorDouble(baseFareMinor))
+                .reservationFee(FareService.minorToMajorDouble(reservationFeeMinor))
+                .gst(FareService.minorToMajorDouble(gstMinor))
+                .totalAmount(FareService.minorToMajorDouble(totalAmountMinor))
+                .baseFareMinor(baseFareMinor)
+                .reservationFeeMinor(reservationFeeMinor)
+                .gstMinor(gstMinor)
+                .totalAmountMinor(totalAmountMinor)
+                .farePolicyVersion(policyVersion)
+                .holdId(lockedHold != null ? lockedHold.getHoldId() : null)
                 .snapshotTrainNumber(train.getTrainNumber())
                 .snapshotTrainName(train.getTrainName())
                 .snapshotFromStationCode(fromStation.getCode())
@@ -243,101 +497,102 @@ public class BookingService {
                 .snapshotRouteVersion(train.getRouteVersion())
                 .build();
 
-        List<SeatLegInventory> legsToConfirm = new ArrayList<>();
         List<Passenger> passengers = new ArrayList<>();
-        Set<Long> claimedSeatIdsInTx = new HashSet<>(uniqueExplicitIds);
-
-        for (BookingDto.PassengerRequest pReq : request.getPassengers()) {
-            Seat allocatedSeat;
-            List<SeatLegInventory> allocatedLegs;
-
-            if (pReq.getSeatId() != null) {
-                allocatedSeat = seatById.get(pReq.getSeatId());
-                allocatedLegs = lockedLegsBySeatId.get(pReq.getSeatId());
-            } else {
-                if (candidateAutoSeatIds == null) {
-                    candidateAutoSeatIds = seatLegInventoryRepository.findAvailableSeatIdsAcrossLegs(
-                            schedule, train, request.getCoachType(), fromSeq, toSeq, requiredLegs, now);
-                }
-
-                allocatedSeat = null;
-                allocatedLegs = null;
-                while (autoCursor < candidateAutoSeatIds.size()) {
-                    Long candSeatId = candidateAutoSeatIds.get(autoCursor++);
-                    if (claimedSeatIdsInTx.contains(candSeatId)) {
-                        continue;
-                    }
-                    Seat candSeat = seatRepository.findById(candSeatId).orElse(null);
-                    if (candSeat == null) {
-                        continue;
-                    }
-                    List<SeatLegInventory> candLegs = seatLegInventoryRepository.findWithLockByScheduleAndSeatAndLegRange(
-                            schedule, candSeat, fromSeq, toSeq);
-                    if (candLegs.size() == requiredLegs && candLegs.stream().allMatch(leg ->
-                            leg.getStatus() == SeatLegStatus.AVAILABLE
-                                    || (leg.getStatus() == SeatLegStatus.HELD
-                                    && (leg.getLockedUntil() == null || !leg.getLockedUntil().isAfter(now))))) {
-                        allocatedSeat = candSeat;
-                        allocatedLegs = candLegs;
-                        claimedSeatIdsInTx.add(candSeatId);
-                        break;
-                    }
-                }
-
-                if (allocatedSeat == null || allocatedLegs == null) {
-                    throw new SeatUnavailableException("No seats available across all segments in class " + request.getCoachType().getDisplayName());
-                }
-            }
-
-            legsToConfirm.addAll(allocatedLegs);
-
-            Passenger passenger = Passenger.builder()
+        for (int i = 0; i < request.getPassengers().size(); i++) {
+            BookingDto.PassengerRequest pReq = request.getPassengers().get(i);
+            Seat allocatedSeat = allocatedSeatsForPassengers.get(i);
+            passengers.add(Passenger.builder()
                     .booking(booking)
                     .name(pReq.getName().trim())
                     .age(pReq.getAge())
-                    .gender(pReq.getGender().toUpperCase())
+                    .gender(pReq.getGender().trim().toUpperCase())
                     .seatPreference(pReq.getSeatPreference())
                     .allocatedCoach(allocatedSeat.getCoach().getCoachNumber())
                     .allocatedSeatNumber(allocatedSeat.getSeatNumber())
                     .allocatedSeatType(allocatedSeat.getSeatType())
-                    .build();
-
-            passengers.add(passenger);
+                    .seatId(allocatedSeat.getId())
+                    .build());
         }
 
         booking.setPassengers(passengers);
-        Booking savedBooking = bookingRepository.save(booking);
+        Booking savedBooking = bookingRepository.saveAndFlush(booking);
+
+        if (lockedHold != null) {
+            lockedHold.setStatus(HoldStatus.CONFIRMED);
+            lockedHold.setConfirmedBookingId(savedBooking.getId());
+            lockedHold.setUpdatedAt(nowInstant);
+            reservationHoldRepository.saveAndFlush(lockedHold);
+
+            auditEventRepository.save(BookingAuditEvent.builder()
+                    .actorUserId(userId)
+                    .entityType("RESERVATION_HOLD")
+                    .entityRef(lockedHold.getHoldId())
+                    .fromState(HoldStatus.ACTIVE.name())
+                    .toState(HoldStatus.CONFIRMED.name())
+                    .summary("Hold confirmed into PNR " + pnr)
+                    .createdAt(nowInstant)
+                    .build());
+        }
 
         for (SeatLegInventory leg : legsToConfirm) {
             leg.setStatus(SeatLegStatus.BOOKED);
             leg.setBooking(savedBooking);
+            leg.setHoldId(null);
             leg.setLockedUntil(null);
             leg.setLockedByUserId(null);
         }
         seatLegInventoryRepository.saveAll(legsToConfirm);
 
-        String txnId = "TXN" + System.currentTimeMillis() + (100 + RANDOM.nextInt(900));
+        BookingPaymentAdapter.PaymentCaptureResult captureResult = bookingPaymentAdapter.authorizeAndCapture(
+                userId, pnr, totalAmountMinor, request.getPaymentMethod(), request.getPaymentReference());
+
         Payment payment = Payment.builder()
                 .booking(savedBooking)
-                .transactionId(txnId)
-                .amount(savedBooking.getTotalAmount())
+                .transactionId(captureResult.transactionId())
+                .amount(FareService.minorToMajorDouble(captureResult.capturedAmountMinor()))
                 .paymentMethod(request.getPaymentMethod())
-                .status(PaymentStatus.SUCCESS)
-                .paymentReference(request.getPaymentReference() != null ? request.getPaymentReference() : "REF-" + pnr)
-                .createdAt(now)
+                .status(captureResult.status())
+                .paymentReference(captureResult.paymentReference())
+                .createdAt(nowLocal)
                 .build();
         paymentRepository.save(payment);
 
-        Notification notification = Notification.builder()
-                .user(user)
-                .title("Ticket Confirmed: PNR " + pnr)
-                .message("Your booking for " + train.getTrainName() + " (" + train.getTrainNumber() + ") boarding on " + segment.boardingDate() + " is confirmed!")
-                .type(NotificationType.BOOKING_CONFIRMED)
-                .isRead(false)
-                .build();
-        notificationRepository.save(notification);
+        auditEventRepository.save(BookingAuditEvent.builder()
+                .actorUserId(userId)
+                .entityType("BOOKING")
+                .entityRef(pnr)
+                .fromState(null)
+                .toState(BookingStatus.CONFIRMED.name())
+                .summary("Confirmed booking PNR " + pnr + " for " + passengers.size() + " passenger(s) ["
+                        + fromStation.getCode() + "->" + toStation.getCode() + "], minorAmount=" + totalAmountMinor)
+                .createdAt(nowInstant)
+                .build());
 
-        return mapBookingToResponse(savedBooking, fromStop.getDepartureTime(), toStop.getArrivalTime(), payment);
+        notificationOutboxService.enqueue(
+                user,
+                savedBooking,
+                NotificationType.BOOKING_CONFIRMED,
+                "Ticket Confirmed: PNR " + pnr,
+                "Your booking for " + train.getTrainName() + " (" + train.getTrainNumber() + ") boarding on "
+                        + segment.boardingDate() + " is confirmed!"
+        );
+
+        BookingDto.BookingResponse response = mapBookingToResponse(savedBooking, fromStop.getDepartureTime(), toStop.getArrivalTime(), payment);
+
+        if (idemKey != null) {
+            idempotencyRepository.saveAndFlush(BookingIdempotencyRecord.builder()
+                    .actorUserId(userId)
+                    .operation(OP_CONFIRM_BOOKING)
+                    .idempotencyKey(idemKey)
+                    .requestFingerprint(fingerprint)
+                    .responseStatus(200)
+                    .responseBody(serializeJson(response))
+                    .resourceId(pnr)
+                    .createdAt(nowInstant)
+                    .build());
+        }
+
+        return response;
     }
 
     @Transactional(readOnly = true)
@@ -393,46 +648,48 @@ public class BookingService {
 
     @Transactional
     public BookingDto.CancelBookingResponse cancelUserBooking(String pnr, Long userId) {
-        Booking booking = bookingRepository.findByPnrAndUserId(pnr, userId)
+        Booking booking = bookingRepository.findWithLockByPnrAndUserId(pnr, userId)
                 .orElseThrow(() -> new ResourceNotFoundException("Booking not found with PNR: " + pnr));
-        return performCancellation(booking, pnr);
+        return performCancellation(booking, pnr, userId);
     }
 
     @Transactional
     public BookingDto.CancelBookingResponse cancelBookingAsAdmin(String pnr, Long adminUserId) {
-        Booking booking = bookingRepository.findByPnr(pnr)
+        Booking booking = bookingRepository.findWithLockByPnr(pnr)
                 .orElseThrow(() -> new ResourceNotFoundException("Booking not found with PNR: " + pnr));
         log.info("Admin userId={} initiated cancellation for booking PNR={}", adminUserId, pnr);
-        return performCancellation(booking, pnr);
+        return performCancellation(booking, pnr, adminUserId);
     }
 
-    private BookingDto.CancelBookingResponse performCancellation(Booking booking, String pnr) {
+    private BookingDto.CancelBookingResponse performCancellation(Booking booking, String pnr, Long actorUserId) {
         if (booking.getStatus() == BookingStatus.CANCELLED) {
             throw new BadRequestException("Booking with PNR " + pnr + " is already cancelled");
         }
 
-        // Release strictly the legs allocated to this booking
         List<SeatLegInventory> allocatedLegs = seatLegInventoryRepository.findWithLockByBookingId(booking.getId());
         if (!allocatedLegs.isEmpty()) {
             for (SeatLegInventory leg : allocatedLegs) {
                 leg.setStatus(SeatLegStatus.AVAILABLE);
                 leg.setBooking(null);
+                leg.setHoldId(null);
                 leg.setLockedUntil(null);
                 leg.setLockedByUserId(null);
             }
             seatLegInventoryRepository.saveAll(allocatedLegs);
         }
 
-        LocalDateTime now = railwayTimeSupport.nowDateTime();
+        LocalDateTime nowLocal = railwayTimeSupport.nowDateTime();
+        Instant nowInstant = railwayTimeSupport.nowInstant();
         double refund = fareService.calculateCancellationRefund(booking.getTotalAmount(), booking.getCoachType());
         double cancellationFee = fareService.getCancellationFee(booking.getCoachType());
 
+        BookingStatus prevStatus = booking.getStatus();
         booking.setStatus(BookingStatus.CANCELLED);
-        booking.setCancelledAt(now);
+        booking.setCancelledAt(nowLocal);
         booking.setCancellationRefund(refund);
         bookingRepository.save(booking);
 
-        String refundTxnId = "REF" + System.currentTimeMillis() + (100 + RANDOM.nextInt(900));
+        String refundTxnId = "REF" + nowInstant.toEpochMilli() + (100 + RANDOM.nextInt(900));
         Payment refundPayment = Payment.builder()
                 .booking(booking)
                 .transactionId(refundTxnId)
@@ -440,18 +697,27 @@ public class BookingService {
                 .paymentMethod(PaymentMethod.UPI)
                 .status(PaymentStatus.REFUNDED)
                 .paymentReference("CANCEL-" + pnr)
-                .createdAt(now)
+                .createdAt(nowLocal)
                 .build();
         paymentRepository.save(refundPayment);
 
-        Notification notification = Notification.builder()
-                .user(booking.getUser())
-                .title("Booking Cancelled: PNR " + pnr)
-                .message("Your booking has been cancelled. Refund of ₹" + refund + " has been initiated to your original payment method.")
-                .type(NotificationType.REFUND_PROCESSED)
-                .isRead(false)
-                .build();
-        notificationRepository.save(notification);
+        auditEventRepository.save(BookingAuditEvent.builder()
+                .actorUserId(actorUserId)
+                .entityType("BOOKING")
+                .entityRef(pnr)
+                .fromState(prevStatus.name())
+                .toState(BookingStatus.CANCELLED.name())
+                .summary("Cancelled booking PNR " + pnr + ", released " + allocatedLegs.size() + " leg(s), refund=" + refund)
+                .createdAt(nowInstant)
+                .build());
+
+        notificationOutboxService.enqueue(
+                booking.getUser(),
+                booking,
+                NotificationType.REFUND_PROCESSED,
+                "Booking Cancelled: PNR " + pnr,
+                "Your booking has been cancelled. Refund of ₹" + refund + " has been initiated to your original payment method."
+        );
 
         return BookingDto.CancelBookingResponse.builder()
                 .pnr(pnr)
@@ -464,28 +730,36 @@ public class BookingService {
     }
 
     @Scheduled(fixedRate = 60000)
-    @Transactional
     public void releaseExpiredLocks() {
         if (!schedulerEnabled) {
             return;
         }
         releaseExpiredLocksNow();
+        notificationOutboxService.dispatchPendingBatch();
     }
 
-    @Transactional
     public int releaseExpiredLocksNow() {
-        LocalDateTime now = railwayTimeSupport.nowDateTime();
-        List<SeatLegInventory> expired = seatLegInventoryRepository.findExpiredHolds(now);
-        if (!expired.isEmpty()) {
-            log.info("Releasing {} expired seat-leg hold(s)", expired.size());
-            for (SeatLegInventory inv : expired) {
-                inv.setStatus(SeatLegStatus.AVAILABLE);
-                inv.setLockedUntil(null);
-                inv.setLockedByUserId(null);
-            }
-            seatLegInventoryRepository.saveAll(expired);
+        return reservationHoldService.expireStaleHoldsNow();
+    }
+
+    private void validatePassengerPayload(BookingDto.CreateBookingRequest request) {
+        if (request.getPassengers() == null || request.getPassengers().isEmpty()) {
+            throw new BadRequestException("At least one passenger is required");
         }
-        return expired.size();
+        if (request.getPassengers().size() > maxPassengers) {
+            throw new BadRequestException("Maximum " + maxPassengers + " passengers allowed per booking");
+        }
+        for (BookingDto.PassengerRequest p : request.getPassengers()) {
+            if (p.getName() == null || p.getName().isBlank()) {
+                throw new BadRequestException("Passenger name is required");
+            }
+            if (p.getAge() == null || p.getAge() < 1 || p.getAge() > 120) {
+                throw new BadRequestException("Passenger age must be between 1 and 120");
+            }
+            if (p.getGender() == null || p.getGender().isBlank()) {
+                throw new BadRequestException("Passenger gender is required");
+            }
+        }
     }
 
     private void validateScheduleAndTrainOpen(TrainSchedule schedule, Train train) {
@@ -520,21 +794,14 @@ public class BookingService {
             throw new BadRequestException("Train route has fewer than 2 stops");
         }
 
-        TrainStop fromStop;
-        TrainStop toStop;
-        if (fromStationId != null && toStationId != null) {
-            fromStop = stops.stream()
-                    .filter(s -> Objects.equals(s.getStation().getId(), fromStationId))
-                    .findFirst()
-                    .orElseThrow(() -> new BadRequestException("Origin stop not on train route"));
-            toStop = stops.stream()
-                    .filter(s -> Objects.equals(s.getStation().getId(), toStationId))
-                    .findFirst()
-                    .orElseThrow(() -> new BadRequestException("Destination stop not on train route"));
-        } else {
-            fromStop = stops.get(0);
-            toStop = stops.get(stops.size() - 1);
-        }
+        TrainStop fromStop = stops.stream()
+                .filter(s -> Objects.equals(s.getStation().getId(), fromStationId))
+                .findFirst()
+                .orElseThrow(() -> new BadRequestException("Origin stop not on train route"));
+        TrainStop toStop = stops.stream()
+                .filter(s -> Objects.equals(s.getStation().getId(), toStationId))
+                .findFirst()
+                .orElseThrow(() -> new BadRequestException("Destination stop not on train route"));
 
         if (fromStop.getStopNumber() >= toStop.getStopNumber()) {
             throw new BadRequestException("Origin stop must precede destination stop");
@@ -550,12 +817,55 @@ public class BookingService {
     }
 
     private String generateUniquePnr() {
-        String pnr;
-        do {
+        for (int attempt = 0; attempt < 15; attempt++) {
             long number = 1000000000L + (long) (RANDOM.nextDouble() * 9000000000L);
-            pnr = String.valueOf(number);
-        } while (bookingRepository.findByPnr(pnr).isPresent());
-        return pnr;
+            String candidate = String.valueOf(number);
+            if (bookingRepository.findByPnr(candidate).isEmpty()) {
+                return candidate;
+            }
+        }
+        throw new IllegalStateException("Unable to allocate unique PNR after retries");
+    }
+
+    private String resolveIdempotencyKey(String headerKey, String bodyKey) {
+        String raw = (headerKey != null && !headerKey.isBlank())
+                ? headerKey.trim()
+                : (bodyKey != null && !bodyKey.isBlank() ? bodyKey.trim() : null);
+        if (raw != null && raw.length() > 128) {
+            throw new BadRequestException("Idempotency-Key cannot exceed 128 characters");
+        }
+        return raw;
+    }
+
+    private String computeBookingFingerprint(BookingDto.CreateBookingRequest req) {
+        String paxDesc = req.getPassengers().stream()
+                .map(p -> (p.getName() == null ? "" : p.getName().trim()) + ":" + p.getAge() + ":"
+                        + (p.getGender() == null ? "" : p.getGender().trim().toUpperCase()) + ":" + p.getSeatId())
+                .collect(Collectors.joining(","));
+        String canonical = String.format("%s|%s|%s|%s|%s|%s|[%s]",
+                req.getHoldId() == null ? "" : req.getHoldId().trim(),
+                req.getScheduleId(), req.getFromStationId(), req.getToStationId(),
+                req.getCoachType(), req.getPaymentMethod(), paxDesc);
+        return ReservationHoldService.sha256Hex(canonical);
+    }
+
+    private BookingDto.BookingResponse resolveIdempotentBookingReplay(BookingIdempotencyRecord record, String fingerprint) {
+        if (!Objects.equals(record.getRequestFingerprint(), fingerprint)) {
+            throw new ConflictException("Idempotency-Key already used with a different booking payload");
+        }
+        try {
+            return objectMapper.readValue(record.getResponseBody(), BookingDto.BookingResponse.class);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("Corrupted idempotency booking response payload", e);
+        }
+    }
+
+    private String serializeJson(Object obj) {
+        try {
+            return objectMapper.writeValueAsString(obj);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("Failed to serialize idempotency booking response", e);
+        }
     }
 
     private BookingDto.BookingResponse mapBookingToResponse(Booking b, String depTime, String arrTime, Payment payment) {
@@ -618,10 +928,24 @@ public class BookingService {
                 .reservationFee(b.getReservationFee())
                 .gst(b.getGst())
                 .totalAmount(b.getTotalAmount())
+                .baseFareMinor(b.getBaseFareMinor())
+                .reservationFeeMinor(b.getReservationFeeMinor())
+                .gstMinor(b.getGstMinor())
+                .totalAmountMinor(b.getTotalAmountMinor())
+                .farePolicyVersion(b.getFarePolicyVersion())
+                .holdId(b.getHoldId())
                 .cancellationRefund(b.getCancellationRefund())
                 .cancelledAt(b.getCancelledAt())
                 .passengers(passengerResponses)
                 .payment(paymentSummary)
                 .build();
+    }
+
+    private static class HoldExpiredInternalException extends RuntimeException {
+        final Long holdEntityId;
+
+        HoldExpiredInternalException(Long holdEntityId) {
+            this.holdEntityId = holdEntityId;
+        }
     }
 }

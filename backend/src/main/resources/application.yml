@@ -49,6 +49,8 @@ app:
     seat-lock-timeout-minutes: 5
     cutoff-minutes: ${APP_BOOKING_CUTOFF_MINUTES:15}
     max-advance-days: ${APP_BOOKING_MAX_ADVANCE_DAYS:60}
+    max-passengers: ${APP_BOOKING_MAX_PASSENGERS:6}
+    fare-policy-version: ${APP_BOOKING_FARE_POLICY_VERSION:2026.1}
     cancellation-fee: 100.0
     gst-rate-ac: 0.05
     reservation-fee: 40.0
