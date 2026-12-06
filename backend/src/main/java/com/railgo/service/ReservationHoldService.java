@@ -43,6 +43,7 @@ public class ReservationHoldService {
     private final BookingIdempotencyRecordRepository idempotencyRepository;
     private final BookingAuditEventRepository auditEventRepository;
     private final FareService fareService;
+    private final ReservationQueueService reservationQueueService;
     private final RailwayTimeSupport railwayTimeSupport;
     private final DeadlockRetryHelper deadlockRetryHelper;
     private final ObjectMapper objectMapper;
@@ -67,6 +68,7 @@ public class ReservationHoldService {
             BookingIdempotencyRecordRepository idempotencyRepository,
             BookingAuditEventRepository auditEventRepository,
             FareService fareService,
+            ReservationQueueService reservationQueueService,
             RailwayTimeSupport railwayTimeSupport,
             DeadlockRetryHelper deadlockRetryHelper,
             ObjectMapper objectMapper,
@@ -80,6 +82,7 @@ public class ReservationHoldService {
         this.idempotencyRepository = idempotencyRepository;
         this.auditEventRepository = auditEventRepository;
         this.fareService = fareService;
+        this.reservationQueueService = reservationQueueService;
         this.railwayTimeSupport = railwayTimeSupport;
         this.deadlockRetryHelper = deadlockRetryHelper;
         this.objectMapper = objectMapper;
@@ -106,10 +109,16 @@ public class ReservationHoldService {
 
         SegmentContext seg = resolveAndValidateSegment(schedule, train, fromStation.getId(), toStation.getId());
         double distanceKm = Math.abs(seg.toStop().getDistanceFromSourceKm() - seg.fromStop().getDistanceFromSourceKm());
-        FareService.FareBreakdown fare = fareService.calculateFare(distanceKm, request.getCoachType(), request.getPassengerCount());
         Instant now = railwayTimeSupport.nowInstant();
+        LocalDateTime nowLocal = railwayTimeSupport.nowDateTime();
+        QuotaCode quota = request.getQuotaCode() != null ? request.getQuotaCode() : QuotaCode.GENERAL;
+        ReservationQueueService.QuotaAvailabilitySnapshot snap = reservationQueueService.computeSegmentAvailability(
+                schedule, train, request.getCoachType(), quota,
+                seg.fromStop().getStopNumber(), seg.toStop().getStopNumber(), now, nowLocal);
+        FareService.FareBreakdown fare = fareService.calculateFare(
+                distanceKm, request.getCoachType(), request.getPassengerCount(), quota, snap.tatkalFeeRate());
 
-        return buildQuoteResponse(schedule, train, fromStation, toStation, request.getCoachType(),
+        return buildQuoteResponse(schedule, train, fromStation, toStation, request.getCoachType(), quota,
                 request.getPassengerCount(), distanceKm, fare, now, now.plusSeconds(seatLockTimeoutMinutes * 60L));
     }
 
@@ -178,6 +187,12 @@ public class ReservationHoldService {
 
         Instant nowInstant = railwayTimeSupport.nowInstant();
         LocalDateTime nowLocal = railwayTimeSupport.nowDateTime();
+        QuotaCode quota = request.getQuotaCode() != null ? request.getQuotaCode() : QuotaCode.GENERAL;
+        ReservationQueueService.QuotaAvailabilitySnapshot quotaSnap = reservationQueueService.computeSegmentAvailability(
+                schedule, train, request.getCoachType(), quota, fromSeq, toSeq, nowInstant, nowLocal);
+        if (!quotaSnap.quotaAllowed()) {
+            throw new BadRequestException("Quota " + quota.getDisplayName() + " is not open for booking (" + quotaSnap.windowState() + ")");
+        }
 
         List<Long> selectedSeatIds;
         if (request.getSeatIds() != null && !request.getSeatIds().isEmpty()) {
@@ -237,6 +252,10 @@ public class ReservationHoldService {
         }
 
         // Global lock order: sorted seat_id ASC, leg_index ASC
+        if (selectedSeatIds.size() > quotaSnap.availableCnfSeats()) {
+            throw new SeatUnavailableException("Only " + quotaSnap.availableCnfSeats()
+                    + " confirmed seat(s) available under " + quota.getDisplayName());
+        }
         List<SeatLegInventory> lockedLegs = seatLegInventoryRepository.findWithLockByScheduleAndSeatIdsAndLegRange(
                 schedule, selectedSeatIds, fromSeq, toSeq);
         if (lockedLegs.size() != selectedSeatIds.size() * requiredLegs) {
@@ -269,7 +288,8 @@ public class ReservationHoldService {
         seatLegInventoryRepository.saveAll(lockedLegs);
 
         double distanceKm = Math.abs(seg.toStop().getDistanceFromSourceKm() - seg.fromStop().getDistanceFromSourceKm());
-        FareService.FareBreakdown fare = fareService.calculateFare(distanceKm, request.getCoachType(), selectedSeatIds.size());
+        FareService.FareBreakdown fare = fareService.calculateFare(
+                distanceKm, request.getCoachType(), selectedSeatIds.size(), quota, quotaSnap.tatkalFeeRate());
 
         ReservationHold hold = ReservationHold.builder()
                 .holdId(holdId)
@@ -280,6 +300,7 @@ public class ReservationHoldService {
                 .fromStopNumber(fromSeq)
                 .toStopNumber(toSeq)
                 .coachType(request.getCoachType())
+                .quotaCode(quota)
                 .routeVersion(train.getRouteVersion())
                 .seatCount(selectedSeatIds.size())
                 .status(HoldStatus.ACTIVE)
@@ -515,6 +536,7 @@ public class ReservationHoldService {
                 .toStationCode(hold.getToStation().getCode())
                 .coachType(hold.getCoachType())
                 .classCode(hold.getCoachType().getCode())
+                .quotaCode(hold.getQuotaCode())
                 .passengerCount(hold.getSeatCount())
                 .policyVersion(hold.getPolicyVersion())
                 .baseFare(FareService.minorToMajorDouble(hold.getBaseFareMinor()))
@@ -543,6 +565,7 @@ public class ReservationHoldService {
                 .toStopNumber(hold.getToStopNumber())
                 .coachType(hold.getCoachType())
                 .classCode(hold.getCoachType().getCode())
+                .quotaCode(hold.getQuotaCode())
                 .routeVersion(hold.getRouteVersion())
                 .seatCount(hold.getSeatCount())
                 .status(effectiveStatus)
@@ -559,6 +582,7 @@ public class ReservationHoldService {
             Station fromStation,
             Station toStation,
             CoachType coachType,
+            QuotaCode quotaCode,
             int passengerCount,
             double distanceKm,
             FareService.FareBreakdown fare,
@@ -571,6 +595,7 @@ public class ReservationHoldService {
                 .toStationCode(toStation.getCode())
                 .coachType(coachType)
                 .classCode(coachType.getCode())
+                .quotaCode(quotaCode)
                 .passengerCount(passengerCount)
                 .distanceKm(distanceKm)
                 .policyVersion(fare.getPolicyVersion())

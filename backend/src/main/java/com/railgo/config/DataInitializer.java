@@ -37,6 +37,7 @@ public class DataInitializer implements CommandLineRunner {
     private final SeatRepository seatRepository;
     private final TrainScheduleRepository trainScheduleRepository;
     private final SeatLegInventoryRepository seatLegInventoryRepository;
+    private final QuotaConfigRepository quotaConfigRepository;
     private final ScheduleInventoryService scheduleInventoryService;
     private final RailwayTimeSupport railwayTimeSupport;
     private final BookingRepository bookingRepository;
@@ -275,7 +276,52 @@ public class DataInitializer implements CommandLineRunner {
             });
         }
 
+        seedDefaultQuotasForDemoSchedules();
+
         log.info("Opt-in dev seeding completed.");
+    }
+
+    private void seedDefaultQuotasForDemoSchedules() {
+        new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+            java.time.Instant now = railwayTimeSupport.nowInstant();
+            for (TrainSchedule schedule : trainScheduleRepository.findAll()) {
+                if (!quotaConfigRepository.findByTrainSchedule(schedule).isEmpty()) {
+                    continue;
+                }
+                java.util.Set<CoachType> classTypes = new java.util.LinkedHashSet<>();
+                for (Coach c : coachRepository.findByTrainOrderByCoachNumberAsc(schedule.getTrain())) {
+                    classTypes.add(c.getCoachType());
+                }
+                for (CoachType ct : classTypes) {
+                    int racCap = (ct == CoachType.SLEEPER || ct == CoachType.THREE_TIER_AC) ? 2 : 0;
+                    quotaConfigRepository.save(QuotaConfig.builder()
+                            .trainSchedule(schedule)
+                            .coachType(ct)
+                            .quotaCode(QuotaCode.GENERAL)
+                            .allocatedSeats(0)
+                            .racCapacity(racCap)
+                            .waitlistCapacity(15)
+                            .enabled(true)
+                            .createdAt(now)
+                            .updatedAt(now)
+                            .build());
+
+                    quotaConfigRepository.save(QuotaConfig.builder()
+                            .trainSchedule(schedule)
+                            .coachType(ct)
+                            .quotaCode(QuotaCode.TATKAL)
+                            .allocatedSeats(4)
+                            .racCapacity(0)
+                            .waitlistCapacity(6)
+                            .maxPassengersPerBooking(4)
+                            .tatkalFeeRate(new java.math.BigDecimal("0.25"))
+                            .enabled(true)
+                            .createdAt(now)
+                            .updatedAt(now)
+                            .build());
+                }
+            }
+        });
     }
 
     private void seedAdminUserIfConfigured() {

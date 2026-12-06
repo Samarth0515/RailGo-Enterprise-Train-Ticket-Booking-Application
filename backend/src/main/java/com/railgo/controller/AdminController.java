@@ -4,6 +4,7 @@ import com.railgo.dto.AdminDto;
 import com.railgo.dto.AdminTrainDto;
 import com.railgo.dto.BookingDto;
 import com.railgo.dto.PaymentDto;
+import com.railgo.dto.QuotaDto;
 import com.railgo.dto.StationDto;
 import com.railgo.dto.UserDto;
 import com.railgo.entity.ReconciliationStatus;
@@ -43,6 +44,7 @@ public class AdminController {
     private final StationService stationService;
     private final BookingService bookingService;
     private final PaymentLifecycleService paymentLifecycleService;
+    private final ReservationQueueService reservationQueueService;
     private final PdfTicketService pdfTicketService;
     private final UserRepository userRepository;
 
@@ -260,5 +262,28 @@ public class AdminController {
             @PathVariable String orderId,
             @AuthenticationPrincipal CustomUserDetails adminUser) {
         return ResponseEntity.ok(paymentLifecycleService.reconcileOrder(orderId, adminUser.getId(), true));
+    }
+
+    @GetMapping("/schedules/{scheduleId}/quotas")
+    @Operation(summary = "Inspect per-class quota configurations and RAC/WL queue entries for a dated schedule")
+    public ResponseEntity<QuotaDto.ScheduleQueueOverviewResponse> getScheduleQuotas(@PathVariable Long scheduleId) {
+        return ResponseEntity.ok(reservationQueueService.getScheduleQueueOverview(scheduleId));
+    }
+
+    @PutMapping("/schedules/{scheduleId}/quotas")
+    @Operation(summary = "Configure per-class quotas (GENERAL, TATKAL, LADIES), RAC/WL capacities, and sales windows")
+    public ResponseEntity<QuotaDto.ScheduleQueueOverviewResponse> updateScheduleQuotas(
+            @PathVariable Long scheduleId,
+            @Valid @RequestBody QuotaDto.UpdateScheduleQuotasRequest request,
+            @AuthenticationPrincipal CustomUserDetails adminUser) {
+        return ResponseEntity.ok(reservationQueueService.updateScheduleQuotas(scheduleId, request, adminUser.getId()));
+    }
+
+    @PostMapping("/schedules/{scheduleId}/chart-prepare")
+    @Operation(summary = "Finalize reservation chart, promote eligible entries, drop & auto-refund unconfirmed WL")
+    public ResponseEntity<QuotaDto.ChartPrepareResponse> prepareScheduleChart(
+            @PathVariable Long scheduleId,
+            @AuthenticationPrincipal CustomUserDetails adminUser) {
+        return ResponseEntity.ok(reservationQueueService.prepareChartForSchedule(scheduleId, adminUser.getId()));
     }
 }

@@ -33,6 +33,7 @@ export const SeatSelectionPage = () => {
           toStationId: bookingState.toStation.id,
           coachType: bookingState.coachType,
           passengerCount: seatCount,
+          quotaCode: bookingState.quotaCode || 'GENERAL',
         });
         updateBookingState({
           baseFare: quote.baseFare,
@@ -162,6 +163,7 @@ export const SeatSelectionPage = () => {
           toStationId: bookingState.toStation?.id,
           coachType: bookingState.coachType,
           seatIds,
+          quotaCode: bookingState.quotaCode || 'GENERAL',
         },
         idempotencyKey
       );

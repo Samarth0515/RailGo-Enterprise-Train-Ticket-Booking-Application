@@ -222,7 +222,7 @@ export const BookingConfirmationPage = () => {
             <div>
               <h3 className="text-lg font-bold text-slate-900">{booking.trainName}</h3>
               <p className="text-xs text-slate-500 font-semibold">
-                Train #{booking.trainNumber} • Class: {booking.classCode} ({booking.coachType})
+                Train #{booking.trainNumber} • Class: {booking.classCode} ({booking.coachType}) • Quota: {booking.quotaCode || 'GENERAL'}
               </p>
             </div>
             <div className="text-right">
@@ -275,15 +275,24 @@ export const BookingConfirmationPage = () => {
                       <td className="p-3 text-slate-400">{idx + 1}</td>
                       <td className="p-3 font-bold text-slate-900">{p.name}</td>
                       <td className="p-3 text-slate-600">{p.age} yrs • {p.gender}</td>
-                      <td className="p-3 font-extrabold text-blue-600">{p.coachNumber}</td>
+                      <td className="p-3 font-extrabold text-blue-600">{p.coachNumber || 'QUEUE'}</td>
                       <td className="p-3 text-right">
                         <span className={`font-bold px-2 py-0.5 rounded-md ${
-                          p.status === 'CANCELLED'
-                            ? 'bg-rose-50 text-rose-700 line-through'
-                            : 'bg-blue-50 text-blue-800'
+                          p.status === 'CANCELLED' || p.reservationStatus === 'EXPIRED'
+                            ? 'bg-rose-50 text-rose-700'
+                            : (p.reservationStatus === 'RAC' || p.reservationStatus === 'WL')
+                              ? 'bg-amber-50 text-amber-800'
+                              : 'bg-blue-50 text-blue-800'
                         }`}>
-                          Seat {p.seatNumber} ({p.seatType || 'Berth'})
+                          {p.seatNumber
+                            ? `Seat ${p.seatNumber} (${p.seatType || 'Berth'})`
+                            : (p.queueLabel || p.reservationStatus || 'QUEUED')}
                         </span>
+                        {p.queueLabel && p.seatNumber && (
+                          <span className="ml-2 text-[10px] font-black uppercase px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700">
+                            {p.queueLabel}
+                          </span>
+                        )}
                         {p.status && p.status !== 'CONFIRMED' && (
                           <span className="ml-2 text-[10px] font-black uppercase px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">
                             {p.status}

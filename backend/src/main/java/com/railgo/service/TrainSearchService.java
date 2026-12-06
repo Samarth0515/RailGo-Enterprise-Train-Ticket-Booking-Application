@@ -29,6 +29,7 @@ public class TrainSearchService {
     private final CoachRepository coachRepository;
     private final SeatRepository seatRepository;
     private final SeatLegInventoryRepository seatLegInventoryRepository;
+    private final ReservationQueueService reservationQueueService;
     private final FareService fareService;
     private final RailwayTimeSupport railwayTimeSupport;
 
@@ -40,7 +41,7 @@ public class TrainSearchService {
             String destCode,
             LocalDate journeyDate,
             CoachType requestedCoachType) {
-        return searchTrainsPaged(originCode, destCode, journeyDate, requestedCoachType, null, null, 0, 100).content();
+        return searchTrainsPaged(originCode, destCode, journeyDate, requestedCoachType, null, null, QuotaCode.GENERAL, 0, 100).content();
     }
 
     @Transactional(readOnly = true)
@@ -51,6 +52,21 @@ public class TrainSearchService {
             CoachType requestedCoachType,
             TrainType requestedTrainType,
             String timeSlot,
+            int page,
+            int size) {
+        return searchTrainsPaged(originCode, destCode, passengerBoardingDate, requestedCoachType,
+                requestedTrainType, timeSlot, QuotaCode.GENERAL, page, size);
+    }
+
+    @Transactional(readOnly = true)
+    public SearchPage searchTrainsPaged(
+            String originCode,
+            String destCode,
+            LocalDate passengerBoardingDate,
+            CoachType requestedCoachType,
+            TrainType requestedTrainType,
+            String timeSlot,
+            QuotaCode requestedQuota,
             int page,
             int size) {
 
@@ -157,16 +173,17 @@ public class TrainSearchService {
                     .collect(Collectors.toCollection(LinkedHashSet::new));
 
             List<TrainDto.ClassOption> classOptions = new ArrayList<>();
+            QuotaCode targetQuota = requestedQuota != null ? requestedQuota : QuotaCode.GENERAL;
             for (CoachType coachType : trainCoachTypes) {
                 if (requestedCoachType != null && requestedCoachType != coachType) {
                     continue;
                 }
 
-                long availableSeats = seatLegInventoryRepository.countAvailableSeatsAcrossLegs(
-                        schedule, train, coachType, fromSeq, toSeq, requiredLegs, nowLocalDateTime);
+                ReservationQueueService.QuotaAvailabilitySnapshot snap = reservationQueueService
+                        .computeSegmentAvailability(schedule, train, coachType, targetQuota, fromSeq, toSeq, nowInstant, nowLocalDateTime);
 
-                FareService.FareBreakdown fare = fareService.calculateFare(distanceKm, coachType, 1);
-                String statusBadge = availableSeats > 0 ? "AVAILABLE " + availableSeats : "SOLD_OUT";
+                FareService.FareBreakdown fare = fareService.calculateFare(
+                        distanceKm, coachType, 1, targetQuota, snap.tatkalFeeRate());
 
                 classOptions.add(TrainDto.ClassOption.builder()
                         .coachType(coachType)
@@ -174,8 +191,17 @@ public class TrainSearchService {
                         .displayName(coachType.getDisplayName())
                         .baseFare(fare.getBaseFare())
                         .totalFare(fare.getTotalFare())
-                        .availableSeats(availableSeats)
-                        .statusBadge(statusBadge)
+                        .availableSeats(snap.availableCnfSeats())
+                        .statusBadge(snap.statusBadge())
+                        .quotaCode(targetQuota)
+                        .availabilityState(snap.availabilityState())
+                        .racAvailable(snap.racAvailable())
+                        .waitlistAvailable(snap.waitlistAvailable())
+                        .waitlistCount(snap.waitlistActiveCount())
+                        .maxPassengersAllowed(snap.maxPassengersAllowed())
+                        .hasConfiguredQuotas(snap.hasConfiguredQuotas())
+                        .salesWindowStart(snap.salesWindowStart())
+                        .salesWindowEnd(snap.salesWindowEnd())
                         .build());
             }
 
@@ -212,6 +238,7 @@ public class TrainSearchService {
                     .arrivalInstant(arrivalInstant)
                     .routeVersion(schedule.getRouteVersion())
                     .runsOnDays(train.getRunsOnDays())
+                    .chartPrepared(Boolean.TRUE.equals(schedule.getChartPrepared()))
                     .routeStops(stopDtos)
                     .classes(classOptions)
                     .build());

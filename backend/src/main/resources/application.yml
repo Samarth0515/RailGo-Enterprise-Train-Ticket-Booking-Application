@@ -55,6 +55,8 @@ app:
     cancellation-cutoff-minutes: ${APP_BOOKING_CANCELLATION_CUTOFF_MINUTES:30}
     max-advance-days: ${APP_BOOKING_MAX_ADVANCE_DAYS:60}
     max-passengers: ${APP_BOOKING_MAX_PASSENGERS:6}
+    tatkal-max-passengers: ${APP_BOOKING_TATKAL_MAX_PASSENGERS:4}
+    tatkal-surcharge-rate: ${APP_BOOKING_TATKAL_SURCHARGE_RATE:0.25}
     fare-policy-version: ${APP_BOOKING_FARE_POLICY_VERSION:2026.1}
     cancellation-fee: 100.0
     gst-rate-ac: 0.05
