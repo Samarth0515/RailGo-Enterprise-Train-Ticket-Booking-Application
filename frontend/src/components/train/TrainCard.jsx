@@ -15,7 +15,9 @@ export const TrainCard = ({ trainResult }) => {
   const [loadingStops, setLoadingStops] = useState(false);
 
   const selectedClassObj = trainResult.classes.find(c => c.classCode === selectedClass) || trainResult.classes[0];
-  const isSoldOut = !selectedClassObj || selectedClassObj.availableSeats <= 0 || selectedClassObj.statusBadge === 'SOLD_OUT';
+  const availState = selectedClassObj?.availabilityState || (selectedClassObj?.availableSeats > 0 ? 'AVAILABLE' : 'SOLD_OUT');
+  const isQueueEligible = availState === 'RAC' || availState === 'WL';
+  const isUnavailable = !selectedClassObj || (!isQueueEligible && availState !== 'AVAILABLE');
 
   const handleToggleRoute = async () => {
     if (!expandedRoute && !routeStops) {
@@ -33,7 +35,7 @@ export const TrainCard = ({ trainResult }) => {
   };
 
   const handleProceedToSeats = () => {
-    if (isSoldOut) return;
+    if (isUnavailable) return;
 
     updateBookingState({
       train: {
@@ -63,8 +65,14 @@ export const TrainCard = ({ trainResult }) => {
       coachType: selectedClassObj.coachType,
       classCode: selectedClassObj.classCode,
       classDisplayName: selectedClassObj.displayName,
+      quotaCode: selectedClassObj.quotaCode || 'GENERAL',
+      queueBooking: isQueueEligible,
+      queueBadge: selectedClassObj.statusBadge,
+      maxPassengersAllowed: selectedClassObj.maxPassengersAllowed || 6,
       totalFarePerPassenger: selectedClassObj.totalFare,
       selectedSeats: [],
+      holdId: null,
+      holdExpiresAt: null,
       passengers: [],
       baseFare: 0,
       reservationFee: 0,
@@ -72,14 +80,17 @@ export const TrainCard = ({ trainResult }) => {
       totalAmount: 0,
     });
 
-    navigate('/booking/seats');
+    navigate(isQueueEligible ? '/booking/passengers' : '/booking/seats');
   };
 
   const getStatusBadge = (statusBadge) => {
     if (statusBadge && statusBadge.startsWith('AVAILABLE')) {
       return <Badge variant="success" size="sm">{statusBadge}</Badge>;
     }
-    return <Badge variant="danger" size="sm">SOLD OUT</Badge>;
+    if (statusBadge && (statusBadge.startsWith('RAC') || statusBadge.startsWith('WL'))) {
+      return <Badge variant="warning" size="sm">{statusBadge}</Badge>;
+    }
+    return <Badge variant="danger" size="sm">{statusBadge || 'SOLD OUT'}</Badge>;
   };
 
   const runsLabel = trainResult.runsOnDays === 'ALL'
@@ -231,13 +242,19 @@ export const TrainCard = ({ trainResult }) => {
 
           <Button
             onClick={handleProceedToSeats}
-            disabled={isSoldOut}
+            disabled={isUnavailable}
             variant="primary"
             size="md"
             className="rounded-xl px-6"
           >
-            <span>{isSoldOut ? 'Sold Out on This Segment' : 'View Coach & Select Seats'}</span>
-            {!isSoldOut && <ArrowRight className="w-4 h-4 ml-1.5" />}
+            <span>
+              {isUnavailable
+                ? `${availState === 'NOT_OPEN' ? 'Quota Not Open Yet' : availState === 'CLOSED' ? 'Quota Closed' : 'Sold Out on This Segment'}`
+                : isQueueEligible
+                  ? `Book ${selectedClassObj.statusBadge} Ticket`
+                  : 'View Coach & Select Seats'}
+            </span>
+            {!isUnavailable && <ArrowRight className="w-4 h-4 ml-1.5" />}
           </Button>
         </div>
       </div>

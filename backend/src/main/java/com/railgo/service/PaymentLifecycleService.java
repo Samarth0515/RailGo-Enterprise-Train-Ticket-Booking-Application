@@ -36,12 +36,15 @@ public class PaymentLifecycleService {
     private final PaymentProviderEventRepository providerEventRepository;
     private final PaymentRepository paymentRepository;
     private final BookingRepository bookingRepository;
+    private final TrainScheduleRepository trainScheduleRepository;
     private final ReservationHoldRepository reservationHoldRepository;
     private final SeatLegInventoryRepository seatLegInventoryRepository;
+    private final QueueEntryRepository queueEntryRepository;
     private final RefundRepository refundRepository;
     private final AdminReconciliationExceptionRepository exceptionRepository;
     private final BookingAuditEventRepository auditEventRepository;
     private final NotificationOutboxService notificationOutboxService;
+    private final ReservationQueueService reservationQueueService;
     private final PaymentGatewayRegistry gatewayRegistry;
     private final MockPaymentGateway mockPaymentGateway;
     private final RailwayTimeSupport railwayTimeSupport;
@@ -54,12 +57,15 @@ public class PaymentLifecycleService {
             PaymentProviderEventRepository providerEventRepository,
             PaymentRepository paymentRepository,
             BookingRepository bookingRepository,
+            TrainScheduleRepository trainScheduleRepository,
             ReservationHoldRepository reservationHoldRepository,
             SeatLegInventoryRepository seatLegInventoryRepository,
+            QueueEntryRepository queueEntryRepository,
             RefundRepository refundRepository,
             AdminReconciliationExceptionRepository exceptionRepository,
             BookingAuditEventRepository auditEventRepository,
             NotificationOutboxService notificationOutboxService,
+            ReservationQueueService reservationQueueService,
             PaymentGatewayRegistry gatewayRegistry,
             MockPaymentGateway mockPaymentGateway,
             RailwayTimeSupport railwayTimeSupport,
@@ -70,12 +76,15 @@ public class PaymentLifecycleService {
         this.providerEventRepository = providerEventRepository;
         this.paymentRepository = paymentRepository;
         this.bookingRepository = bookingRepository;
+        this.trainScheduleRepository = trainScheduleRepository;
         this.reservationHoldRepository = reservationHoldRepository;
         this.seatLegInventoryRepository = seatLegInventoryRepository;
+        this.queueEntryRepository = queueEntryRepository;
         this.refundRepository = refundRepository;
         this.exceptionRepository = exceptionRepository;
         this.auditEventRepository = auditEventRepository;
         this.notificationOutboxService = notificationOutboxService;
+        this.reservationQueueService = reservationQueueService;
         this.gatewayRegistry = gatewayRegistry;
         this.mockPaymentGateway = mockPaymentGateway;
         this.railwayTimeSupport = railwayTimeSupport;
@@ -645,6 +654,12 @@ public class PaymentLifecycleService {
                     .build();
         }
 
+        // Canonical lock order: TrainSchedule FIRST -> PaymentOrder -> Booking -> Hold / Legs / Queue
+        PaymentOrder preLookupOrder = paymentOrderRepository.findByProviderOrderId(providerOrderId)
+                .orElseThrow(() -> new ResourceNotFoundException("Payment order not found for providerOrderId: " + providerOrderId));
+        TrainSchedule lockedSchedule = trainScheduleRepository.findWithLockById(preLookupOrder.getBooking().getTrainSchedule().getId())
+                .orElseThrow(() -> new ResourceNotFoundException("Schedule not found for order: " + preLookupOrder.getOrderId()));
+
         PaymentOrder order = paymentOrderRepository.findWithLockByProviderOrderId(providerOrderId)
                 .orElseThrow(() -> new ResourceNotFoundException("Payment order not found for providerOrderId: " + providerOrderId));
 
@@ -681,11 +696,13 @@ public class PaymentLifecycleService {
                     booking.setStatus(BookingStatus.EXPIRED);
                     for (Passenger p : booking.getPassengers()) {
                         p.setStatus(BookingStatus.EXPIRED);
+                        p.setReservationStatus(ReservationStatus.EXPIRED);
                     }
                     bookingRepository.save(booking);
                 }
 
                 releaseHoldIfActive(booking.getHoldId(), nowInstant);
+                reservationQueueService.expirePendingQueueEntriesForBookingLocked(booking, nowInstant);
 
                 paymentRepository.save(Payment.builder()
                         .booking(booking)
@@ -703,7 +720,7 @@ public class PaymentLifecycleService {
                         .entityRef(booking.getPnr())
                         .fromState(BookingStatus.PENDING.name())
                         .toState(booking.getStatus().name())
-                        .summary("Payment failed for order " + order.getOrderId() + "; hold released")
+                        .summary("Payment failed for order " + order.getOrderId() + "; hold & queue entries released")
                         .createdAt(nowInstant)
                         .build());
 
@@ -719,27 +736,33 @@ public class PaymentLifecycleService {
             if (order.getStatus() == PaymentOrderStatus.CAPTURED && booking.getStatus() == BookingStatus.CONFIRMED) {
                 outcome = "ALREADY_CONFIRMED_IDEMPOTENT";
             } else {
-                // Check hold & seat integrity before confirming (prevent stealing reallocated/expired seats!)
-                ReservationHold hold = booking.getHoldId() != null
+                List<QueueEntry> pendingQueueEntries = queueEntryRepository.findWithLockByBooking(booking);
+                boolean hasHeldSeats = booking.getHoldId() != null;
+                boolean hasQueuedEntries = !pendingQueueEntries.isEmpty();
+
+                ReservationHold hold = hasHeldSeats
                         ? reservationHoldRepository.findWithLockByHoldId(booking.getHoldId()).orElse(null)
                         : null;
 
-                boolean holdValidForConfirmation = hold != null
-                        && (hold.getStatus() == HoldStatus.ACTIVE || hold.getStatus() == HoldStatus.CONFIRMED)
-                        && (hold.getStatus() == HoldStatus.CONFIRMED || hold.getExpiresAt().isAfter(nowInstant))
-                        && booking.getStatus() == BookingStatus.PENDING;
-
+                boolean holdValidForConfirmation = true;
                 List<SeatLegInventory> heldLegs = List.of();
-                if (holdValidForConfirmation) {
-                    List<Long> seatIds = hold.getItems().stream()
-                            .map(i -> i.getSeat().getId())
-                            .distinct().sorted().toList();
-                    heldLegs = seatLegInventoryRepository.findWithLockByScheduleAndSeatIdsAndLegRange(
-                            hold.getTrainSchedule(), seatIds, hold.getFromStopNumber(), hold.getToStopNumber());
-                    int expected = seatIds.size() * (hold.getToStopNumber() - hold.getFromStopNumber());
-                    if (heldLegs.size() != expected || heldLegs.stream().anyMatch(leg ->
-                            leg.getStatus() != SeatLegStatus.HELD || !Objects.equals(leg.getHoldId(), hold.getHoldId()))) {
-                        holdValidForConfirmation = false;
+                if (hasHeldSeats) {
+                    holdValidForConfirmation = hold != null
+                            && (hold.getStatus() == HoldStatus.ACTIVE || hold.getStatus() == HoldStatus.CONFIRMED)
+                            && (hold.getStatus() == HoldStatus.CONFIRMED || hold.getExpiresAt().isAfter(nowInstant))
+                            && booking.getStatus() == BookingStatus.PENDING;
+
+                    if (holdValidForConfirmation) {
+                        List<Long> seatIds = hold.getItems().stream()
+                                .map(i -> i.getSeat().getId())
+                                .distinct().sorted().toList();
+                        heldLegs = seatLegInventoryRepository.findWithLockByScheduleAndSeatIdsAndLegRange(
+                                hold.getTrainSchedule(), seatIds, hold.getFromStopNumber(), hold.getToStopNumber());
+                        int expected = seatIds.size() * (hold.getToStopNumber() - hold.getFromStopNumber());
+                        if (heldLegs.size() != expected || heldLegs.stream().anyMatch(leg ->
+                                leg.getStatus() != SeatLegStatus.HELD || !Objects.equals(leg.getHoldId(), hold.getHoldId()))) {
+                            holdValidForConfirmation = false;
+                        }
                     }
                 }
 
@@ -749,129 +772,96 @@ public class PaymentLifecycleService {
                 order.setUpdatedAt(nowInstant);
                 paymentOrderRepository.save(order);
 
-                if (holdValidForConfirmation) {
-                    booking.setStatus(BookingStatus.CONFIRMED);
-                    for (Passenger p : booking.getPassengers()) {
-                        p.setStatus(BookingStatus.CONFIRMED);
-                    }
-                    bookingRepository.save(booking);
+                boolean canConfirmBooking = booking.getStatus() == BookingStatus.PENDING
+                        && (!hasHeldSeats || holdValidForConfirmation)
+                        && (hasHeldSeats || hasQueuedEntries);
 
-                    hold.setStatus(HoldStatus.CONFIRMED);
-                    hold.setConfirmedBookingId(booking.getId());
-                    hold.setUpdatedAt(nowInstant);
-                    reservationHoldRepository.save(hold);
+                if (canConfirmBooking && Boolean.TRUE.equals(lockedSchedule.getChartPrepared()) && !hasHeldSeats) {
+                    canConfirmBooking = false;
+                }
 
-                    for (SeatLegInventory leg : heldLegs) {
-                        leg.setStatus(SeatLegStatus.BOOKED);
-                        leg.setBooking(booking);
-                        leg.setHoldId(null);
-                        leg.setLockedUntil(null);
-                        leg.setLockedByUserId(null);
-                    }
-                    seatLegInventoryRepository.saveAll(heldLegs);
-
-                    String txnId = providerPaymentId != null && !providerPaymentId.isBlank()
-                            ? providerPaymentId
-                            : "TXN_" + order.getOrderId();
-                    if (paymentRepository.findByTransactionId(txnId).isEmpty()) {
-                        paymentRepository.save(Payment.builder()
-                                .booking(booking)
-                                .transactionId(txnId)
-                                .amount(FareService.minorToMajorDouble(order.getAmountMinor()))
-                                .paymentMethod(order.getPaymentMethod())
-                                .status(PaymentStatus.SUCCESS)
-                                .paymentReference(order.getProviderOrderId())
-                                .createdAt(nowLocal)
-                                .build());
-                    }
-
-                    auditEventRepository.save(BookingAuditEvent.builder()
-                            .actorUserId(order.getOwnerUserId())
-                            .entityType("BOOKING")
-                            .entityRef(booking.getPnr())
-                            .fromState(BookingStatus.PENDING.name())
-                            .toState(BookingStatus.CONFIRMED.name())
-                            .summary("Confirmed booking PNR " + booking.getPnr() + " via verified " + provider + " capture")
-                            .createdAt(nowInstant)
-                            .build());
-
-                    notificationOutboxService.enqueue(
-                            booking.getUser(),
-                            booking,
-                            NotificationType.BOOKING_CONFIRMED,
-                            "Ticket Confirmed: PNR " + booking.getPnr(),
-                            "Your payment of ₹" + Math.round(booking.getTotalAmount()) + " was verified and ticket PNR "
-                                    + booking.getPnr() + " is confirmed!"
-                    );
-
-                    outcome = "CONFIRMED";
-                } else {
-                    // LATE CAPTURE AFTER HOLD EXPIRED: compensate via automatic refund & admin exception queue; never steal seat!
-                    if (booking.getStatus() == BookingStatus.PENDING) {
-                        booking.setStatus(BookingStatus.EXPIRED);
+                if (canConfirmBooking) {
+                    if (hold != null) {
                         for (Passenger p : booking.getPassengers()) {
-                            p.setStatus(BookingStatus.EXPIRED);
+                            if (p.getSeatId() != null) {
+                                p.setStatus(BookingStatus.CONFIRMED);
+                                p.setReservationStatus(ReservationStatus.CNF);
+                            }
                         }
+                        hold.setStatus(HoldStatus.CONFIRMED);
+                        hold.setConfirmedBookingId(booking.getId());
+                        hold.setUpdatedAt(nowInstant);
+                        reservationHoldRepository.save(hold);
+
+                        for (SeatLegInventory leg : heldLegs) {
+                            leg.setStatus(SeatLegStatus.BOOKED);
+                            leg.setBooking(booking);
+                            leg.setHoldId(null);
+                            leg.setLockedUntil(null);
+                            leg.setLockedByUserId(null);
+                        }
+                        seatLegInventoryRepository.saveAll(heldLegs);
+                    }
+
+                    ReservationQueueService.QueueActivationOutcome qOutcome = hasQueuedEntries
+                            ? reservationQueueService.activateQueueEntriesOnPaymentCaptureLocked(lockedSchedule, booking, nowInstant)
+                            : new ReservationQueueService.QueueActivationOutcome(0, 0, 0, 0);
+
+                    boolean anyConfirmedPax = booking.getPassengers().stream()
+                            .anyMatch(p -> p.getStatus() == BookingStatus.CONFIRMED);
+
+                    if (!anyConfirmedPax && qOutcome.overflowExpired() > 0) {
+                        // Queue overflowed or chart prepared before capture completed -> auto-compensate
+                        booking.setStatus(BookingStatus.EXPIRED);
                         bookingRepository.save(booking);
-                    }
+                        outcome = recordLateCaptureCompensatingRefund(order, booking, providerPaymentId, nowInstant, nowLocal, compensationRef);
+                    } else {
+                        booking.setStatus(BookingStatus.CONFIRMED);
+                        bookingRepository.save(booking);
 
-                    String txnId = providerPaymentId != null && !providerPaymentId.isBlank()
-                            ? providerPaymentId
-                            : "LATE_" + order.getOrderId();
-                    if (paymentRepository.findByTransactionId(txnId).isEmpty()) {
-                        paymentRepository.save(Payment.builder()
-                                .booking(booking)
-                                .transactionId(txnId)
-                                .amount(FareService.minorToMajorDouble(order.getAmountMinor()))
-                                .paymentMethod(order.getPaymentMethod())
-                                .status(PaymentStatus.SUCCESS)
-                                .paymentReference("LATE_CAPTURE:" + order.getProviderOrderId())
-                                .createdAt(nowLocal)
-                                .build());
-                    }
+                        String txnId = providerPaymentId != null && !providerPaymentId.isBlank()
+                                ? providerPaymentId
+                                : "TXN_" + order.getOrderId();
+                        if (paymentRepository.findByTransactionId(txnId).isEmpty()) {
+                            paymentRepository.save(Payment.builder()
+                                    .booking(booking)
+                                    .transactionId(txnId)
+                                    .amount(FareService.minorToMajorDouble(order.getAmountMinor()))
+                                    .paymentMethod(order.getPaymentMethod())
+                                    .status(PaymentStatus.SUCCESS)
+                                    .paymentReference(order.getProviderOrderId())
+                                    .createdAt(nowLocal)
+                                    .build());
+                        }
 
-                    // Enforce refund total <= captured total
-                    long alreadyRefunded = refundRepository.sumNonFailedRefundMinorByPaymentOrderId(order.getId());
-                    if (alreadyRefunded + order.getAmountMinor() <= order.getAmountMinor()) {
-                        String refundId = "RFD-" + UUID.randomUUID().toString().replace("-", "").substring(0, 18).toUpperCase();
-                        Refund compRefund = refundRepository.saveAndFlush(Refund.builder()
-                                .refundId(refundId)
-                                .booking(booking)
-                                .paymentOrderId(order.getId())
-                                .ownerUserId(order.getOwnerUserId())
-                                .amountMinor(order.getAmountMinor())
-                                .feeMinor(0L)
-                                .currency(order.getCurrency())
-                                .paymentMethod(order.getPaymentMethod())
-                                .provider(order.getProvider())
-                                .status(RefundStatus.REQUESTED)
-                                .policyVersion(booking.getFarePolicyVersion())
-                                .reason("Late payment capture after seat hold expired; auto-refund initiated")
-                                .idempotencyKey("late-comp-" + order.getOrderId())
+                        auditEventRepository.save(BookingAuditEvent.builder()
+                                .actorUserId(order.getOwnerUserId())
+                                .entityType("BOOKING")
+                                .entityRef(booking.getPnr())
+                                .fromState(BookingStatus.PENDING.name())
+                                .toState(BookingStatus.CONFIRMED.name())
+                                .summary("Confirmed booking PNR " + booking.getPnr() + " via verified " + provider
+                                        + " capture (queued RAC=" + qOutcome.queuedRac() + ", WL=" + qOutcome.queuedWl()
+                                        + ", promotedCNF=" + qOutcome.promotedCnf() + ")")
                                 .createdAt(nowInstant)
                                 .build());
 
-                        compensationRef.refundDbId = compRefund.getId();
-                        compensationRef.refundId = refundId;
-                        compensationRef.provider = order.getProvider();
-                        compensationRef.providerPaymentId = providerPaymentId;
-                        compensationRef.amountMinor = order.getAmountMinor();
-                        compensationRef.bookingPnr = booking.getPnr();
-                        compensationRef.bookingId = booking.getId();
-                        compensationRef.orderId = order.getOrderId();
+                        notificationOutboxService.enqueue(
+                                booking.getUser(),
+                                booking,
+                                NotificationType.BOOKING_CONFIRMED,
+                                "Ticket Confirmed: PNR " + booking.getPnr(),
+                                "Your payment of ₹" + Math.round(booking.getTotalAmount()) + " was verified and ticket PNR "
+                                        + booking.getPnr() + " is booked ("
+                                        + (hasQueuedEntries ? "check trip card for live RAC/WL/CNF status" : "CONFIRMED") + ")."
+                        );
+
+                        outcome = "CONFIRMED";
                     }
-
-                    auditEventRepository.save(BookingAuditEvent.builder()
-                            .actorUserId(order.getOwnerUserId())
-                            .entityType("PAYMENT_ORDER")
-                            .entityRef(order.getOrderId())
-                            .fromState(PaymentOrderStatus.INITIATED.name())
-                            .toState("LATE_CAPTURE_COMPENSATED")
-                            .summary("Late capture for expired hold " + booking.getHoldId() + " on PNR " + booking.getPnr() + "; seat protected, refund triggered")
-                            .createdAt(nowInstant)
-                            .build());
-
-                    outcome = "LATE_CAPTURE_COMPENSATED";
+                } else {
+                    // LATE CAPTURE AFTER HOLD EXPIRED: compensate via automatic refund & admin exception queue; never steal seat!
+                    reservationQueueService.expirePendingQueueEntriesForBookingLocked(booking, nowInstant);
+                    outcome = recordLateCaptureCompensatingRefund(order, booking, providerPaymentId, nowInstant, nowLocal, compensationRef);
                 }
             }
         } else {
@@ -983,6 +973,80 @@ public class PaymentLifecycleService {
         hold.setStatus(HoldStatus.RELEASED);
         hold.setUpdatedAt(now);
         reservationHoldRepository.save(hold);
+    }
+
+    private String recordLateCaptureCompensatingRefund(
+            PaymentOrder order,
+            Booking booking,
+            String providerPaymentId,
+            Instant nowInstant,
+            LocalDateTime nowLocal,
+            LateCaptureCompensationNeeded compensationRef) {
+        if (booking.getStatus() == BookingStatus.PENDING) {
+            booking.setStatus(BookingStatus.EXPIRED);
+            for (Passenger p : booking.getPassengers()) {
+                p.setStatus(BookingStatus.EXPIRED);
+                p.setReservationStatus(ReservationStatus.EXPIRED);
+            }
+            bookingRepository.save(booking);
+        }
+
+        String txnId = providerPaymentId != null && !providerPaymentId.isBlank()
+                ? providerPaymentId
+                : "LATE_" + order.getOrderId();
+        if (paymentRepository.findByTransactionId(txnId).isEmpty()) {
+            paymentRepository.save(Payment.builder()
+                    .booking(booking)
+                    .transactionId(txnId)
+                    .amount(FareService.minorToMajorDouble(order.getAmountMinor()))
+                    .paymentMethod(order.getPaymentMethod())
+                    .status(PaymentStatus.SUCCESS)
+                    .paymentReference("LATE_CAPTURE:" + order.getProviderOrderId())
+                    .createdAt(nowLocal)
+                    .build());
+        }
+
+        long alreadyRefunded = refundRepository.sumNonFailedRefundMinorByPaymentOrderId(order.getId());
+        if (alreadyRefunded + order.getAmountMinor() <= order.getAmountMinor()) {
+            String refundId = "RFD-" + UUID.randomUUID().toString().replace("-", "").substring(0, 18).toUpperCase();
+            Refund compRefund = refundRepository.saveAndFlush(Refund.builder()
+                    .refundId(refundId)
+                    .booking(booking)
+                    .paymentOrderId(order.getId())
+                    .ownerUserId(order.getOwnerUserId())
+                    .amountMinor(order.getAmountMinor())
+                    .feeMinor(0L)
+                    .currency(order.getCurrency())
+                    .paymentMethod(order.getPaymentMethod())
+                    .provider(order.getProvider())
+                    .status(RefundStatus.REQUESTED)
+                    .policyVersion(booking.getFarePolicyVersion())
+                    .reason("Late payment capture after seat hold expired; auto-refund initiated")
+                    .idempotencyKey("late-comp-" + order.getOrderId())
+                    .createdAt(nowInstant)
+                    .build());
+
+            compensationRef.refundDbId = compRefund.getId();
+            compensationRef.refundId = refundId;
+            compensationRef.provider = order.getProvider();
+            compensationRef.providerPaymentId = providerPaymentId;
+            compensationRef.amountMinor = order.getAmountMinor();
+            compensationRef.bookingPnr = booking.getPnr();
+            compensationRef.bookingId = booking.getId();
+            compensationRef.orderId = order.getOrderId();
+        }
+
+        auditEventRepository.save(BookingAuditEvent.builder()
+                .actorUserId(order.getOwnerUserId())
+                .entityType("PAYMENT_ORDER")
+                .entityRef(order.getOrderId())
+                .fromState(PaymentOrderStatus.INITIATED.name())
+                .toState("LATE_CAPTURE_COMPENSATED")
+                .summary("Late capture for expired hold/queue on PNR " + booking.getPnr() + "; seat protected, refund triggered")
+                .createdAt(nowInstant)
+                .build());
+
+        return "LATE_CAPTURE_COMPENSATED";
     }
 
     private void recordProviderEventSafe(

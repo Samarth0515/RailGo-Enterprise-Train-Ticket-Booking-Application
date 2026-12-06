@@ -2,6 +2,7 @@ package com.railgo.controller;
 
 import com.railgo.dto.TrainDto;
 import com.railgo.entity.CoachType;
+import com.railgo.entity.QuotaCode;
 import com.railgo.entity.TrainType;
 import com.railgo.exception.BadRequestException;
 import com.railgo.security.CustomUserDetails;
@@ -34,6 +35,7 @@ public class TrainController {
             @RequestParam(required = false) String coachType,
             @RequestParam(required = false) String trainType,
             @RequestParam(required = false) String timeSlot,
+            @RequestParam(required = false, defaultValue = "GENERAL") String quota,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "50") int size) {
 
@@ -51,8 +53,10 @@ public class TrainController {
             }
         }
 
+        QuotaCode requestedQuota = QuotaCode.fromInput(quota);
+
         TrainSearchService.SearchPage resultPage = trainSearchService.searchTrainsPaged(
-                from, to, date, requestedCoachType, requestedTrainType, timeSlot, page, size);
+                from, to, date, requestedCoachType, requestedTrainType, timeSlot, requestedQuota, page, size);
 
         return ResponseEntity.ok()
                 .header("X-Total-Count", String.valueOf(resultPage.totalElements()))

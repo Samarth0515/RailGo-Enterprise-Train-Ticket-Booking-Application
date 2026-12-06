@@ -2,6 +2,7 @@ package com.railgo.entity;
 
 import jakarta.persistence.*;
 import lombok.*;
+import java.time.Instant;
 import java.time.LocalDate;
 
 @Entity
@@ -38,4 +39,11 @@ public class TrainSchedule {
     @Column(name = "coach_version", nullable = false)
     @Builder.Default
     private Integer coachVersion = 1;
+
+    @Column(name = "chart_prepared", nullable = false)
+    @Builder.Default
+    private Boolean chartPrepared = false;
+
+    @Column(name = "chart_prepared_at")
+    private Instant chartPreparedAt;
 }

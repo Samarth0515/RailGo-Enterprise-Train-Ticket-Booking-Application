@@ -124,4 +124,19 @@ export const adminService = {
     const res = await api.post(`/admin/payments/orders/${encodeURIComponent(orderId)}/reconcile`);
     return res.data;
   },
+
+  async getScheduleQuotas(scheduleId) {
+    const res = await api.get(`/admin/schedules/${scheduleId}/quotas`);
+    return res.data;
+  },
+
+  async updateScheduleQuotas(scheduleId, quotas) {
+    const res = await api.put(`/admin/schedules/${scheduleId}/quotas`, { quotas });
+    return res.data;
+  },
+
+  async prepareScheduleChart(scheduleId) {
+    const res = await api.post(`/admin/schedules/${scheduleId}/chart-prepare`);
+    return res.data;
+  },
 };

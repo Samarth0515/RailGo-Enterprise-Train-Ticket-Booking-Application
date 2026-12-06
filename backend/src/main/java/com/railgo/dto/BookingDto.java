@@ -4,6 +4,8 @@ import com.railgo.entity.BookingStatus;
 import com.railgo.entity.CoachType;
 import com.railgo.entity.HoldStatus;
 import com.railgo.entity.PaymentMethod;
+import com.railgo.entity.QuotaCode;
+import com.railgo.entity.ReservationStatus;
 import com.railgo.entity.SeatType;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
@@ -47,6 +49,10 @@ public class BookingDto {
         private String paymentReference;
 
         private String holdId;
+
+        private QuotaCode quotaCode;
+
+        private Boolean allowQueueBooking;
 
         private String idempotencyKey;
     }
@@ -106,6 +112,8 @@ public class BookingDto {
         private Instant arrivalInstant;
         private LocalDateTime bookingDate;
         private BookingStatus status;
+        private QuotaCode quotaCode;
+        private Boolean chartPrepared;
 
         private Double baseFare;
         private Double reservationFee;
@@ -140,6 +148,11 @@ public class BookingDto {
         private Integer seatNumber;
         private SeatType seatType;
         private BookingStatus status;
+        private ReservationStatus reservationStatus;
+        private QuotaCode quotaCode;
+        private Integer originalQueuePosition;
+        private Integer currentQueuePosition;
+        private String queueLabel;
         private LocalDateTime cancelledAt;
         private String refundId;
     }
@@ -233,6 +246,8 @@ public class BookingDto {
         @NotNull(message = "Passenger count is required")
         @Min(value = 1, message = "At least 1 passenger is required")
         private Integer passengerCount;
+
+        private QuotaCode quotaCode;
     }
 
     @Data
@@ -246,6 +261,7 @@ public class BookingDto {
         private String toStationCode;
         private CoachType coachType;
         private String classCode;
+        private QuotaCode quotaCode;
         private Integer passengerCount;
         private Double distanceKm;
         private String policyVersion;
@@ -284,6 +300,8 @@ public class BookingDto {
 
         private String seatPreference;
 
+        private QuotaCode quotaCode;
+
         private String idempotencyKey;
     }
 
@@ -316,6 +334,7 @@ public class BookingDto {
         private Integer toStopNumber;
         private CoachType coachType;
         private String classCode;
+        private QuotaCode quotaCode;
         private Integer routeVersion;
         private Integer seatCount;
         private HoldStatus status;

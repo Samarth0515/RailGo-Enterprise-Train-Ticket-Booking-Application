@@ -91,6 +91,8 @@ export const BookingReviewPage = () => {
         fromStationId: bookingState.fromStation.id,
         toStationId: bookingState.toStation.id,
         coachType: bookingState.coachType,
+        quotaCode: bookingState.quotaCode || 'GENERAL',
+        allowQueueBooking: Boolean(bookingState.queueBooking),
         holdId: bookingState.holdId || null,
         idempotencyKey,
         passengers: bookingState.passengers.map(p => ({
@@ -199,7 +201,7 @@ export const BookingReviewPage = () => {
                     {bookingState.train?.trainName}
                   </h3>
                   <p className="text-xs text-slate-500 font-semibold">
-                    Train #{bookingState.train?.trainNumber} • {bookingState.classDisplayName || bookingState.classCode} ({bookingState.coachType})
+                    Train #{bookingState.train?.trainNumber} • {bookingState.classDisplayName || bookingState.classCode} ({bookingState.coachType}) • Quota: {bookingState.quotaCode || 'GENERAL'}
                   </p>
                 </div>
               </div>
@@ -238,7 +240,7 @@ export const BookingReviewPage = () => {
             {/* Passengers Table */}
             <div className="pt-4 border-t border-slate-100">
               <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-3">
-                Confirmed Passenger Berths
+                {bookingState.queueBooking ? 'Passengers & Queue Reservation' : 'Held Passenger Berths'}
               </h4>
               <div className="space-y-2">
                 {bookingState.passengers?.map((p, idx) => (
@@ -252,8 +254,14 @@ export const BookingReviewPage = () => {
                       <span className="text-slate-400">({p.age} yrs • {p.gender})</span>
                     </div>
 
-                    <div className="font-bold text-blue-700 bg-blue-100/70 px-2.5 py-0.5 rounded-lg">
-                      Coach {p.coachNumber || 'B2'} • Seat {p.seatNumber || (40 + idx)} ({p.seatPreference})
+                    <div className={`font-bold px-2.5 py-0.5 rounded-lg ${
+                      p.coachNumber && p.seatNumber
+                        ? 'text-blue-700 bg-blue-100/70'
+                        : 'text-amber-800 bg-amber-100/80'
+                    }`}>
+                      {p.coachNumber && p.seatNumber
+                        ? `Coach ${p.coachNumber} • Seat ${p.seatNumber} (${p.seatPreference})`
+                        : `Queue Ticket (${bookingState.queueBadge || 'RAC / WL'}) — Pending Payment`}
                     </div>
                   </div>
                 ))}

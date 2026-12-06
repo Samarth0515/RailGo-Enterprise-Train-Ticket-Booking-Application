@@ -77,12 +77,43 @@ export const PassengerDetailsPage = () => {
     setPassengers(updated);
   };
 
+  const maxAllowed = bookingState.maxPassengersAllowed || (bookingState.quotaCode === 'TATKAL' ? 4 : 6);
+
+  const refreshQueueQuote = async (count) => {
+    if (!bookingState.queueBooking || !bookingState.scheduleId) return;
+    try {
+      const q = await bookingService.getQuote({
+        scheduleId: bookingState.scheduleId,
+        fromStationId: bookingState.fromStation?.id,
+        toStationId: bookingState.toStation?.id,
+        coachType: bookingState.coachType,
+        passengerCount: count,
+        quotaCode: bookingState.quotaCode || 'GENERAL',
+      });
+      updateBookingState({
+        baseFare: q.baseFare,
+        reservationFee: q.reservationFee,
+        gst: q.gst,
+        totalAmount: q.totalAmount,
+        farePolicyVersion: q.policyVersion || '',
+      });
+    } catch {
+      // Fallback handled on review / server booking creation
+    }
+  };
+
+  useEffect(() => {
+    if (bookingState.queueBooking && passengers.length > 0 && bookingState.totalAmount <= 0) {
+      refreshQueueQuote(passengers.length);
+    }
+  }, [bookingState.queueBooking]);
+
   const handleAddPassenger = () => {
-    if (passengers.length >= 6) {
-      alert('Maximum 6 passengers allowed per booking.');
+    if (passengers.length >= maxAllowed) {
+      alert(`Maximum ${maxAllowed} passengers allowed per booking under ${bookingState.quotaCode || 'GENERAL'} quota.`);
       return;
     }
-    setPassengers([
+    const next = [
       ...passengers,
       {
         name: '',
@@ -93,12 +124,16 @@ export const PassengerDetailsPage = () => {
         coachNumber: null,
         seatNumber: null,
       },
-    ]);
+    ];
+    setPassengers(next);
+    if (bookingState.queueBooking) refreshQueueQuote(next.length);
   };
 
   const handleRemovePassenger = (index) => {
     if (passengers.length <= 1) return;
-    setPassengers(passengers.filter((_, i) => i !== index));
+    const next = passengers.filter((_, i) => i !== index);
+    setPassengers(next);
+    if (bookingState.queueBooking) refreshQueueQuote(next.length);
   };
 
   const handleReleaseHoldAndReselect = async () => {
@@ -173,6 +208,12 @@ export const PassengerDetailsPage = () => {
         onRelease={handleReleaseHoldAndReselect}
         onReselect={handleReleaseHoldAndReselect}
       />
+
+      {bookingState.queueBooking && (
+        <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 text-xs text-amber-900">
+          <strong>Queue Ticket Notice ({bookingState.quotaCode || 'GENERAL'} • {bookingState.queueBadge}):</strong> Confirmed seats are full on this segment. Live RAC/Waiting List positions are assigned strictly upon verified payment capture and automatically refunded without penalty if unconfirmed at chart preparation.
+        </div>
+      )}
 
       <form onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         {/* Left Form: Passenger Cards */}

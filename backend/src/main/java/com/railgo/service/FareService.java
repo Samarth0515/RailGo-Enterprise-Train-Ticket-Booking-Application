@@ -1,6 +1,7 @@
 package com.railgo.service;
 
 import com.railgo.entity.CoachType;
+import com.railgo.entity.QuotaCode;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
@@ -112,6 +113,15 @@ public class FareService {
     }
 
     public FareBreakdown calculateFare(double distanceKm, CoachType coachType, int passengerCount) {
+        return calculateFare(distanceKm, coachType, passengerCount, QuotaCode.GENERAL, BigDecimal.ZERO);
+    }
+
+    public FareBreakdown calculateFare(
+            double distanceKm,
+            CoachType coachType,
+            int passengerCount,
+            QuotaCode quotaCode,
+            BigDecimal tatkalFeeRate) {
         BigDecimal dist = distanceKm <= 0
                 ? DEFAULT_MIN_DISTANCE_KM
                 : BigDecimal.valueOf(distanceKm);
@@ -125,6 +135,11 @@ public class FareService {
 
         BigDecimal countBd = BigDecimal.valueOf(count);
         BigDecimal totalBaseFare = perPassengerBase.multiply(countBd).setScale(2, RoundingMode.HALF_UP);
+        if (quotaCode == QuotaCode.TATKAL && tatkalFeeRate != null && tatkalFeeRate.compareTo(BigDecimal.ZERO) > 0) {
+            BigDecimal surcharge = totalBaseFare.multiply(tatkalFeeRate).setScale(2, RoundingMode.HALF_UP);
+            totalBaseFare = totalBaseFare.add(surcharge);
+        }
+
         BigDecimal totalReservationFee = BigDecimal.valueOf(defaultReservationFee)
                 .multiply(countBd)
                 .setScale(2, RoundingMode.HALF_UP);

@@ -53,6 +53,7 @@ public class BookingService {
     private final TrainStopRepository trainStopRepository;
     private final RailwayTimeSupport railwayTimeSupport;
     private final ReservationHoldService reservationHoldService;
+    private final ReservationQueueService reservationQueueService;
     private final PaymentLifecycleService paymentLifecycleService;
     private final PaymentGatewayRegistry paymentGatewayRegistry;
     private final NotificationOutboxService notificationOutboxService;
@@ -92,6 +93,7 @@ public class BookingService {
             TrainStopRepository trainStopRepository,
             RailwayTimeSupport railwayTimeSupport,
             ReservationHoldService reservationHoldService,
+            ReservationQueueService reservationQueueService,
             PaymentLifecycleService paymentLifecycleService,
             PaymentGatewayRegistry paymentGatewayRegistry,
             NotificationOutboxService notificationOutboxService,
@@ -115,6 +117,7 @@ public class BookingService {
         this.trainStopRepository = trainStopRepository;
         this.railwayTimeSupport = railwayTimeSupport;
         this.reservationHoldService = reservationHoldService;
+        this.reservationQueueService = reservationQueueService;
         this.paymentLifecycleService = paymentLifecycleService;
         this.paymentGatewayRegistry = paymentGatewayRegistry;
         this.notificationOutboxService = notificationOutboxService;
@@ -261,7 +264,7 @@ public class BookingService {
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("User not found with id: " + userId));
 
-        TrainSchedule schedule = trainScheduleRepository.findById(request.getScheduleId())
+        TrainSchedule schedule = trainScheduleRepository.findWithLockById(request.getScheduleId())
                 .orElseThrow(() -> new ResourceNotFoundException("Schedule not found with id: " + request.getScheduleId()));
 
         Train train = schedule.getTrain();
@@ -286,9 +289,16 @@ public class BookingService {
         Instant nowInstant = railwayTimeSupport.nowInstant();
         LocalDateTime nowLocal = railwayTimeSupport.nowDateTime();
 
+        QuotaCode effectiveQuota = request.getQuotaCode() != null ? request.getQuotaCode() : QuotaCode.GENERAL;
+        List<String> paxGenders = request.getPassengers().stream().map(BookingDto.PassengerRequest::getGender).toList();
+        List<Integer> paxAges = request.getPassengers().stream().map(BookingDto.PassengerRequest::getAge).toList();
+        reservationQueueService.validateQuotaRulesBeforeAllocation(
+                schedule, request.getCoachType(), effectiveQuota, request.getPassengers(), paxGenders, paxAges, nowInstant);
+
         ReservationHold lockedHold = null;
         List<Seat> allocatedSeatsForPassengers;
         List<SeatLegInventory> legsToConfirm = new ArrayList<>();
+        ReservationQueueService.QuotaAvailabilitySnapshot queueSnapshot = null;
         long baseFareMinor;
         long reservationFeeMinor;
         long gstMinor;
@@ -323,6 +333,10 @@ public class BookingService {
                     || !Objects.equals(lockedHold.getRouteVersion(), train.getRouteVersion())) {
                 throw new BadRequestException("Booking request does not match the held schedule, segment, class, or route version");
             }
+            if (request.getQuotaCode() != null && request.getQuotaCode() != lockedHold.getQuotaCode()) {
+                throw new BadRequestException("Booking quota does not match the reservation hold quota (" + lockedHold.getQuotaCode() + ")");
+            }
+            effectiveQuota = lockedHold.getQuotaCode() != null ? lockedHold.getQuotaCode() : QuotaCode.GENERAL;
             if (request.getPassengers().size() != lockedHold.getSeatCount()) {
                 throw new BadRequestException("Passenger count (" + request.getPassengers().size()
                         + ") must match held seat count (" + lockedHold.getSeatCount() + ")");
@@ -385,9 +399,13 @@ public class BookingService {
             policyVersion = lockedHold.getPolicyVersion();
 
         } else {
-            // Backward-compatible direct booking path enforcing the exact same transactional invariants
+            queueSnapshot = reservationQueueService.computeSegmentAvailability(
+                    schedule, train, request.getCoachType(), effectiveQuota, fromSeq, toSeq, nowInstant, nowLocal);
+
             double distanceKm = Math.abs(toStop.getDistanceFromSourceKm() - fromStop.getDistanceFromSourceKm());
-            FareService.FareBreakdown fare = fareService.calculateFare(distanceKm, request.getCoachType(), request.getPassengers().size());
+            FareService.FareBreakdown fare = fareService.calculateFare(
+                    distanceKm, request.getCoachType(), request.getPassengers().size(),
+                    effectiveQuota, queueSnapshot.tatkalFeeRate());
             baseFareMinor = fare.getBaseFareMinor();
             reservationFeeMinor = fare.getReservationFeeMinor();
             gstMinor = fare.getGstMinor();
@@ -401,6 +419,11 @@ public class BookingService {
             Set<Long> uniqueExplicitIds = new HashSet<>(explicitSeatIds);
             if (uniqueExplicitIds.size() != explicitSeatIds.size()) {
                 throw new BadRequestException("Duplicate seat selections are not allowed within the same booking");
+            }
+
+            if (!explicitSeatIds.isEmpty() && queueSnapshot.availableCnfSeats() < explicitSeatIds.size()) {
+                throw new SeatUnavailableException("Insufficient confirmed seat quota (" + queueSnapshot.availableCnfSeats()
+                        + " remaining) under " + effectiveQuota.getDisplayName());
             }
 
             Map<Long, Seat> seatById = new HashMap<>();
@@ -454,52 +477,69 @@ public class BookingService {
             int autoCursor = 0;
             Set<Long> claimedSeatIdsInTx = new HashSet<>(uniqueExplicitIds);
             allocatedSeatsForPassengers = new ArrayList<>();
+            long quotaAutoHeadroom = Math.max(0L, queueSnapshot.availableCnfSeats() - uniqueExplicitIds.size());
+            long autoAllocatedSoFar = 0L;
+            int queuedPassengersPlanned = 0;
 
             for (BookingDto.PassengerRequest pReq : request.getPassengers()) {
                 if (pReq.getSeatId() != null) {
                     allocatedSeatsForPassengers.add(seatById.get(pReq.getSeatId()));
                     legsToConfirm.addAll(lockedLegsBySeatId.get(pReq.getSeatId()));
                 } else {
-                    if (candidateAutoSeatIds == null) {
-                        candidateAutoSeatIds = seatLegInventoryRepository.findAvailableSeatIdsAcrossLegs(
-                                schedule, train, request.getCoachType(), fromSeq, toSeq, requiredLegs, nowLocal);
-                    }
                     Seat chosen = null;
                     List<SeatLegInventory> chosenLegs = null;
-                    while (autoCursor < candidateAutoSeatIds.size()) {
-                        Long candSeatId = candidateAutoSeatIds.get(autoCursor++);
-                        if (claimedSeatIdsInTx.contains(candSeatId)) {
-                            continue;
+
+                    if (autoAllocatedSoFar < quotaAutoHeadroom) {
+                        if (candidateAutoSeatIds == null) {
+                            candidateAutoSeatIds = seatLegInventoryRepository.findAvailableSeatIdsAcrossLegs(
+                                    schedule, train, request.getCoachType(), fromSeq, toSeq, requiredLegs, nowLocal);
                         }
-                        Seat candSeat = seatRepository.findById(candSeatId).orElse(null);
-                        if (candSeat == null) {
-                            continue;
-                        }
-                        List<SeatLegInventory> candLegs = seatLegInventoryRepository.findWithLockByScheduleAndSeatAndLegRange(
-                                schedule, candSeat, fromSeq, toSeq);
-                        if (candLegs.size() == requiredLegs && candLegs.stream().allMatch(leg ->
-                                leg.getStatus() == SeatLegStatus.AVAILABLE
-                                        || (leg.getStatus() == SeatLegStatus.HELD
-                                        && (leg.getLockedUntil() == null || !leg.getLockedUntil().isAfter(nowLocal))))) {
-                            chosen = candSeat;
-                            chosenLegs = candLegs;
-                            claimedSeatIdsInTx.add(candSeatId);
-                            break;
+                        while (autoCursor < candidateAutoSeatIds.size()) {
+                            Long candSeatId = candidateAutoSeatIds.get(autoCursor++);
+                            if (claimedSeatIdsInTx.contains(candSeatId)) {
+                                continue;
+                            }
+                            Seat candSeat = seatRepository.findById(candSeatId).orElse(null);
+                            if (candSeat == null) {
+                                continue;
+                            }
+                            List<SeatLegInventory> candLegs = seatLegInventoryRepository.findWithLockByScheduleAndSeatAndLegRange(
+                                    schedule, candSeat, fromSeq, toSeq);
+                            if (candLegs.size() == requiredLegs && candLegs.stream().allMatch(leg ->
+                                    leg.getStatus() == SeatLegStatus.AVAILABLE
+                                            || (leg.getStatus() == SeatLegStatus.HELD
+                                            && (leg.getLockedUntil() == null || !leg.getLockedUntil().isAfter(nowLocal))))) {
+                                chosen = candSeat;
+                                chosenLegs = candLegs;
+                                claimedSeatIdsInTx.add(candSeatId);
+                                autoAllocatedSoFar++;
+                                break;
+                            }
                         }
                     }
-                    if (chosen == null || chosenLegs == null) {
-                        throw new SeatUnavailableException("No seats available across all segments in class " + request.getCoachType().getDisplayName());
+
+                    if (chosen != null && chosenLegs != null) {
+                        allocatedSeatsForPassengers.add(chosen);
+                        legsToConfirm.addAll(chosenLegs);
+                    } else if (queueSnapshot.hasConfiguredQuotas()
+                            && !Boolean.FALSE.equals(request.getAllowQueueBooking())
+                            && (queueSnapshot.racAvailable() + queueSnapshot.waitlistAvailable() > queuedPassengersPlanned)) {
+                        // Admit passenger into real RAC / WL queue (activated on payment capture)
+                        allocatedSeatsForPassengers.add(null);
+                        queuedPassengersPlanned++;
+                    } else {
+                        throw new SeatUnavailableException("No seats or queue capacity available across segments in class "
+                                + request.getCoachType().getDisplayName() + " (" + effectiveQuota.getDisplayName() + ")");
                     }
-                    allocatedSeatsForPassengers.add(chosen);
-                    legsToConfirm.addAll(chosenLegs);
                 }
             }
         }
 
         String pnr = generateUniquePnr();
 
-        // Ensure every PENDING booking has an authoritative ReservationHold backing its HELD seat legs
-        if (lockedHold == null) {
+        List<Seat> cnfAllocatedSeats = allocatedSeatsForPassengers.stream().filter(Objects::nonNull).toList();
+        // Ensure every PENDING booking with CNF seats has an authoritative ReservationHold backing its HELD legs
+        if (lockedHold == null && !cnfAllocatedSeats.isEmpty()) {
             Instant holdExpiresAt = nowInstant.plusSeconds(seatLockTimeoutMinutes * 60L);
             String generatedHoldId = "HLD-" + UUID.randomUUID().toString().replace("-", "").substring(0, 16).toUpperCase();
             lockedHold = ReservationHold.builder()
@@ -511,8 +551,9 @@ public class BookingService {
                     .fromStopNumber(fromSeq)
                     .toStopNumber(toSeq)
                     .coachType(request.getCoachType())
+                    .quotaCode(effectiveQuota)
                     .routeVersion(train.getRouteVersion())
-                    .seatCount(allocatedSeatsForPassengers.size())
+                    .seatCount(cnfAllocatedSeats.size())
                     .status(HoldStatus.ACTIVE)
                     .expiresAt(holdExpiresAt)
                     .policyVersion(policyVersion)
@@ -525,7 +566,7 @@ public class BookingService {
                     .build();
 
             List<ReservationHoldItem> items = new ArrayList<>();
-            for (Seat s : allocatedSeatsForPassengers) {
+            for (Seat s : cnfAllocatedSeats) {
                 items.add(ReservationHoldItem.builder()
                         .reservationHold(lockedHold)
                         .seat(s)
@@ -555,6 +596,7 @@ public class BookingService {
                 .fromStation(fromStation)
                 .toStation(toStation)
                 .coachType(request.getCoachType())
+                .quotaCode(effectiveQuota)
                 .journeyDate(schedule.getJourneyDate())
                 .boardingDate(segment.boardingDate())
                 .arrivalDate(segment.arrivalDate())
@@ -573,7 +615,7 @@ public class BookingService {
                 .gstMinor(gstMinor)
                 .totalAmountMinor(totalAmountMinor)
                 .farePolicyVersion(policyVersion)
-                .holdId(lockedHold.getHoldId())
+                .holdId(lockedHold != null ? lockedHold.getHoldId() : null)
                 .snapshotTrainNumber(train.getTrainNumber())
                 .snapshotTrainName(train.getTrainName())
                 .snapshotFromStationCode(fromStation.getCode())
@@ -586,25 +628,45 @@ public class BookingService {
                 .build();
 
         List<Passenger> passengers = new ArrayList<>();
+        List<Integer> queuedIndices = new ArrayList<>();
         for (int i = 0; i < request.getPassengers().size(); i++) {
             BookingDto.PassengerRequest pReq = request.getPassengers().get(i);
             Seat allocatedSeat = allocatedSeatsForPassengers.get(i);
-            passengers.add(Passenger.builder()
+            Passenger.PassengerBuilder pb = Passenger.builder()
                     .booking(booking)
                     .name(pReq.getName().trim())
                     .age(pReq.getAge())
                     .gender(pReq.getGender().trim().toUpperCase())
                     .seatPreference(pReq.getSeatPreference())
-                    .allocatedCoach(allocatedSeat.getCoach().getCoachNumber())
-                    .allocatedSeatNumber(allocatedSeat.getSeatNumber())
-                    .allocatedSeatType(allocatedSeat.getSeatType())
-                    .seatId(allocatedSeat.getId())
+                    .quotaCode(effectiveQuota)
                     .status(BookingStatus.PENDING)
-                    .build());
+                    .reservationStatus(ReservationStatus.PENDING_PAYMENT);
+            if (allocatedSeat != null) {
+                pb.allocatedCoach(allocatedSeat.getCoach().getCoachNumber())
+                  .allocatedSeatNumber(allocatedSeat.getSeatNumber())
+                  .allocatedSeatType(allocatedSeat.getSeatType())
+                  .seatId(allocatedSeat.getId());
+            } else {
+                queuedIndices.add(i);
+            }
+            passengers.add(pb.build());
         }
 
         booking.setPassengers(passengers);
         Booking savedBooking = bookingRepository.saveAndFlush(booking);
+
+        if (!queuedIndices.isEmpty() && queueSnapshot != null) {
+            int racRem = queueSnapshot.racAvailable();
+            int prelimRacPos = queueSnapshot.nextRacPosition();
+            int prelimWlPos = queueSnapshot.nextWaitlistPosition();
+            for (Integer idx : queuedIndices) {
+                Passenger qp = savedBooking.getPassengers().get(idx);
+                QueueEntryType qType = racRem > 0 ? QueueEntryType.RAC : QueueEntryType.WL;
+                int pos = qType == QueueEntryType.RAC ? prelimRacPos++ : prelimWlPos++;
+                if (qType == QueueEntryType.RAC) racRem--;
+                reservationQueueService.createPendingQueueEntry(savedBooking, qp, pos, qType, nowInstant);
+            }
+        }
 
         auditEventRepository.save(BookingAuditEvent.builder()
                 .actorUserId(userId)
@@ -612,8 +674,10 @@ public class BookingService {
                 .entityRef(pnr)
                 .fromState(null)
                 .toState(BookingStatus.PENDING.name())
-                .summary("Created PENDING booking PNR " + pnr + " under hold " + lockedHold.getHoldId()
-                        + " for " + passengers.size() + " passenger(s), minorAmount=" + totalAmountMinor)
+                .summary("Created PENDING booking PNR " + pnr + " quota=" + effectiveQuota
+                        + (lockedHold != null ? " under hold " + lockedHold.getHoldId() : " (queued)")
+                        + " for " + passengers.size() + " pax (" + cnfAllocatedSeats.size() + " CNF, "
+                        + queuedIndices.size() + " QUEUED), minorAmount=" + totalAmountMinor)
                 .createdAt(nowInstant)
                 .build());
 
@@ -811,6 +875,15 @@ public class BookingService {
             Long actorUserId,
             boolean isAdmin) {
 
+        // Lock TrainSchedule FIRST (canonical deadlock-free lock order: Schedule -> Booking -> SeatLegs -> Queue)
+        Booking preLookup = isAdmin
+                ? bookingRepository.findByPnr(pnr)
+                        .orElseThrow(() -> new ResourceNotFoundException("Booking not found with PNR: " + pnr))
+                : bookingRepository.findByPnrAndUserId(pnr, actorUserId)
+                        .orElseThrow(() -> new ResourceNotFoundException("Booking not found with PNR: " + pnr));
+        TrainSchedule lockedSchedule = trainScheduleRepository.findWithLockById(preLookup.getTrainSchedule().getId())
+                .orElseThrow(() -> new ResourceNotFoundException("Schedule not found"));
+
         Booking booking = isAdmin
                 ? bookingRepository.findWithLockByPnr(pnr)
                         .orElseThrow(() -> new ResourceNotFoundException("Booking not found with PNR: " + pnr))
@@ -834,33 +907,48 @@ public class BookingService {
                 .filter(Objects::nonNull)
                 .collect(Collectors.toSet());
 
-        // Lock and release ONLY this booking's BOOKED legs belonging to the cancelled seat(s)
-        List<SeatLegInventory> allocatedLegs = seatLegInventoryRepository.findWithLockByBookingId(booking.getId());
+        // Lock and release ONLY this booking's BOOKED legs belonging to the cancelled CNF seat(s)
         List<SeatLegInventory> legsToRelease = new ArrayList<>();
-        for (SeatLegInventory leg : allocatedLegs) {
-            if (leg.getStatus() == SeatLegStatus.BOOKED
-                    && leg.getBooking() != null
-                    && Objects.equals(leg.getBooking().getId(), booking.getId())
-                    && (cancelledSeatIds.isEmpty() || cancelledSeatIds.contains(leg.getSeat().getId()))) {
-                leg.setStatus(SeatLegStatus.AVAILABLE);
-                leg.setBooking(null);
-                leg.setHoldId(null);
-                leg.setLockedUntil(null);
-                leg.setLockedByUserId(null);
-                legsToRelease.add(leg);
+        if (!cancelledSeatIds.isEmpty()) {
+            List<SeatLegInventory> allocatedLegs = seatLegInventoryRepository.findWithLockByBookingId(booking.getId());
+            for (SeatLegInventory leg : allocatedLegs) {
+                if (leg.getStatus() == SeatLegStatus.BOOKED
+                        && leg.getBooking() != null
+                        && Objects.equals(leg.getBooking().getId(), booking.getId())
+                        && cancelledSeatIds.contains(leg.getSeat().getId())) {
+                    leg.setStatus(SeatLegStatus.AVAILABLE);
+                    leg.setBooking(null);
+                    leg.setHoldId(null);
+                    leg.setLockedUntil(null);
+                    leg.setLockedByUserId(null);
+                    legsToRelease.add(leg);
+                }
             }
-        }
-        if (!legsToRelease.isEmpty()) {
-            seatLegInventoryRepository.saveAll(legsToRelease);
+            if (!legsToRelease.isEmpty()) {
+                seatLegInventoryRepository.saveAll(legsToRelease);
+            }
         }
 
         String refundId = "RFD-" + UUID.randomUUID().toString().replace("-", "").substring(0, 18).toUpperCase();
         String effectiveIdem = idemKey != null ? idemKey : "rfd-" + refundId;
 
         for (Passenger pax : selectedPassengers) {
+            if (pax.getReservationStatus() == ReservationStatus.RAC || pax.getReservationStatus() == ReservationStatus.WL) {
+                reservationQueueService.cancelQueueEntryOnPassengerCancelLocked(lockedSchedule, pax, nowInstant);
+            } else {
+                pax.setReservationStatus(ReservationStatus.CANCELLED);
+                pax.setCurrentQueuePosition(null);
+            }
             pax.setStatus(BookingStatus.CANCELLED);
             pax.setCancelledAt(nowLocal);
             pax.setRefundId(refundId);
+        }
+
+        // Promote eligible RAC / WL queue entries immediately on released seats
+        int promotedCount = 0;
+        if (!legsToRelease.isEmpty()) {
+            promotedCount = reservationQueueService.promoteEligibleEntriesForScheduleLocked(
+                    lockedSchedule, booking.getCoachType(), booking.getQuotaCode(), nowInstant, false);
         }
 
         int remainingActiveCount = quote.activePassengers().size() - selectedPassengers.size();
@@ -1323,8 +1411,9 @@ public class BookingService {
                 .map(p -> (p.getName() == null ? "" : p.getName().trim()) + ":" + p.getAge() + ":"
                         + (p.getGender() == null ? "" : p.getGender().trim().toUpperCase()) + ":" + p.getSeatId())
                 .collect(Collectors.joining(","));
-        String canonical = String.format("%s|%s|%s|%s|%s|%s|[%s]",
+        String canonical = String.format("%s|%s|%s|%s|%s|%s|%s|[%s]",
                 req.getHoldId() == null ? "" : req.getHoldId().trim(),
+                req.getQuotaCode() == null ? QuotaCode.GENERAL : req.getQuotaCode(),
                 req.getScheduleId(), req.getFromStationId(), req.getToStationId(),
                 req.getCoachType(), req.getPaymentMethod(), paxDesc);
         return ReservationHoldService.sha256Hex(canonical);
@@ -1375,6 +1464,16 @@ public class BookingService {
     }
 
     private BookingDto.PassengerResponse toPassengerResponse(Passenger p) {
+        ReservationStatus resStatus = p.getReservationStatus() != null ? p.getReservationStatus() : ReservationStatus.CNF;
+        String queueLabel;
+        if (resStatus == ReservationStatus.CNF && p.getAllocatedCoach() != null && p.getAllocatedSeatNumber() != null) {
+            queueLabel = "CNF " + p.getAllocatedCoach() + "-" + p.getAllocatedSeatNumber();
+        } else if ((resStatus == ReservationStatus.RAC || resStatus == ReservationStatus.WL) && p.getCurrentQueuePosition() != null) {
+            queueLabel = resStatus.name() + " " + p.getCurrentQueuePosition();
+        } else {
+            queueLabel = resStatus.name();
+        }
+
         return BookingDto.PassengerResponse.builder()
                 .id(p.getId())
                 .name(p.getName())
@@ -1385,6 +1484,11 @@ public class BookingService {
                 .seatNumber(p.getAllocatedSeatNumber())
                 .seatType(p.getAllocatedSeatType())
                 .status(p.getStatus() != null ? p.getStatus() : BookingStatus.CONFIRMED)
+                .reservationStatus(resStatus)
+                .quotaCode(p.getQuotaCode() != null ? p.getQuotaCode() : QuotaCode.GENERAL)
+                .originalQueuePosition(p.getOriginalQueuePosition())
+                .currentQueuePosition(p.getCurrentQueuePosition())
+                .queueLabel(queueLabel)
                 .cancelledAt(p.getCancelledAt())
                 .refundId(p.getRefundId())
                 .build();
@@ -1483,6 +1587,8 @@ public class BookingService {
                 .arrivalInstant(b.getArrivalInstant())
                 .bookingDate(b.getBookingDate())
                 .status(b.getStatus())
+                .quotaCode(b.getQuotaCode() != null ? b.getQuotaCode() : QuotaCode.GENERAL)
+                .chartPrepared(Boolean.TRUE.equals(b.getTrainSchedule().getChartPrepared()))
                 .baseFare(b.getBaseFare())
                 .reservationFee(b.getReservationFee())
                 .gst(b.getGst())

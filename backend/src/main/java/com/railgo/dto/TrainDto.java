@@ -1,6 +1,7 @@
 package com.railgo.dto;
 
 import com.railgo.entity.CoachType;
+import com.railgo.entity.QuotaCode;
 import com.railgo.entity.SeatType;
 import com.railgo.entity.TrainStatus;
 import com.railgo.entity.TrainType;
@@ -46,6 +47,7 @@ public class TrainDto {
         private Instant arrivalInstant;
         private Integer routeVersion;
         private String runsOnDays;
+        private Boolean chartPrepared;
 
         private List<TrainStopDto> routeStops;
         private List<ClassOption> classes;
@@ -62,7 +64,16 @@ public class TrainDto {
         private Double baseFare;
         private Double totalFare;
         private long availableSeats;
-        private String statusBadge; // "AVAILABLE 42", "WL 5", etc.
+        private String statusBadge; // "AVAILABLE 42", "RAC 2", "WL 5", "SOLD_OUT", "NOT_OPEN"
+        private QuotaCode quotaCode;
+        private String availabilityState; // AVAILABLE, RAC, WL, SOLD_OUT, NOT_OPEN, CLOSED
+        private int racAvailable;
+        private int waitlistAvailable;
+        private int waitlistCount;
+        private int maxPassengersAllowed;
+        private boolean hasConfiguredQuotas;
+        private Instant salesWindowStart;
+        private Instant salesWindowEnd;
     }
 
     @Data

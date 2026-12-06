@@ -1,7 +1,10 @@
 package com.railgo.repository;
 
+import com.railgo.entity.CoachType;
 import com.railgo.entity.HoldStatus;
+import com.railgo.entity.QuotaCode;
 import com.railgo.entity.ReservationHold;
+import com.railgo.entity.TrainSchedule;
 import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
@@ -30,4 +33,20 @@ public interface ReservationHoldRepository extends JpaRepository<ReservationHold
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT rh FROM ReservationHold rh WHERE rh.id = :id")
     Optional<ReservationHold> findWithLockById(@Param("id") Long id);
+
+    @Query("SELECT COALESCE(SUM(rh.seatCount), 0) FROM ReservationHold rh " +
+           "WHERE rh.trainSchedule = :schedule " +
+           "AND rh.coachType = :coachType " +
+           "AND rh.quotaCode = :quotaCode " +
+           "AND rh.status = com.railgo.entity.HoldStatus.ACTIVE " +
+           "AND rh.expiresAt > :now " +
+           "AND rh.fromStopNumber < :toSeq " +
+           "AND rh.toStopNumber > :fromSeq")
+    long countActiveHeldQuotaSeatsOverlappingSegment(
+            @Param("schedule") TrainSchedule schedule,
+            @Param("coachType") CoachType coachType,
+            @Param("quotaCode") QuotaCode quotaCode,
+            @Param("fromSeq") int fromSeq,
+            @Param("toSeq") int toSeq,
+            @Param("now") Instant now);
 }

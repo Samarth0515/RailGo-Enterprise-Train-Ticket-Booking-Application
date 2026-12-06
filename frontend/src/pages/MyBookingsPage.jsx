@@ -352,7 +352,7 @@ export const MyBookingsPage = () => {
                         </span>
                       </div>
                       <span className="text-xs text-slate-500 font-medium">
-                        Class: {b.classCode} ({b.coachType}) • PNR: <strong className="font-mono text-slate-800">{b.pnr}</strong>
+                        Class: {b.classCode} ({b.coachType}) • Quota: {b.quotaCode || 'GENERAL'} • PNR: <strong className="font-mono text-slate-800">{b.pnr}</strong>
                       </span>
                     </div>
                   </div>
@@ -391,15 +391,23 @@ export const MyBookingsPage = () => {
                     <span
                       key={p.id || idx}
                       className={`text-xs font-semibold px-2.5 py-1 rounded-lg flex items-center gap-1.5 ${
-                        p.status === 'CANCELLED'
+                        p.status === 'CANCELLED' || p.reservationStatus === 'EXPIRED'
                           ? 'bg-rose-50 text-rose-700'
-                          : 'text-slate-700 bg-slate-100'
+                          : (p.reservationStatus === 'RAC' || p.reservationStatus === 'WL')
+                            ? 'bg-amber-50 text-amber-800'
+                            : 'text-slate-700 bg-slate-100'
                       }`}
                     >
                       <span className={p.status === 'CANCELLED' ? 'line-through' : ''}>{p.name}</span>
-                      <strong className={p.status === 'CANCELLED' ? 'text-rose-700' : 'text-blue-700'}>
-                        ({p.coachNumber}-{p.seatNumber})
-                      </strong>
+                      {p.coachNumber && p.seatNumber ? (
+                        <strong className={p.status === 'CANCELLED' ? 'text-rose-700' : 'text-blue-700'}>
+                          ({p.coachNumber}-{p.seatNumber})
+                        </strong>
+                      ) : (
+                        <span className="text-[10px] font-black uppercase bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">
+                          {p.queueLabel || p.reservationStatus || 'QUEUE'}
+                        </span>
+                      )}
                       {p.status === 'CANCELLED' && (
                         <span className="text-[10px] font-black uppercase bg-rose-100 px-1.5 py-0.5 rounded">[CANCELLED]</span>
                       )}

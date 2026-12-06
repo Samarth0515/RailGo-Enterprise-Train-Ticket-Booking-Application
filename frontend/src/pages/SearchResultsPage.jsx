@@ -18,6 +18,7 @@ export const SearchResultsPage = () => {
   const [trains, setTrains] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [selectedQuota, setSelectedQuota] = useState(searchParams.get('quota') || 'GENERAL');
 
   // Filters state
   const [filters, setFilters] = useState({
@@ -33,7 +34,7 @@ export const SearchResultsPage = () => {
       setLoading(true);
       setError(null);
       try {
-        const data = await trainService.searchTrains(from, to, date, initialClass);
+        const data = await trainService.searchTrains(from, to, date, initialClass, { quota: selectedQuota });
         setTrains(data || []);
       } catch (err) {
         console.error('Failed to fetch train search results:', err);
@@ -47,7 +48,7 @@ export const SearchResultsPage = () => {
     };
 
     fetchResults();
-  }, [from, to, date, initialClass]);
+  }, [from, to, date, initialClass, selectedQuota]);
 
   const resetFilters = () => {
     setFilters({
@@ -150,6 +151,31 @@ export const SearchResultsPage = () => {
 
         {/* Right Results List */}
         <div className="lg:col-span-8 space-y-5">
+          {/* Quota Selector Bar */}
+          <div className="bg-white rounded-2xl border border-slate-200/90 px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow-subtle">
+            <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Booking Quota</span>
+            <div className="flex flex-wrap items-center gap-2">
+              {[
+                { code: 'GENERAL', label: 'General (GN)' },
+                { code: 'TATKAL', label: 'Tatkal (TQ)' },
+                { code: 'LADIES', label: 'Ladies (LD)' },
+              ].map((q) => (
+                <button
+                  key={q.code}
+                  type="button"
+                  onClick={() => setSelectedQuota(q.code)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
+                    selectedQuota === q.code
+                      ? 'bg-blue-600 text-white shadow-xs'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  {q.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
           {loading ? (
             <>
               <TrainCardSkeleton />

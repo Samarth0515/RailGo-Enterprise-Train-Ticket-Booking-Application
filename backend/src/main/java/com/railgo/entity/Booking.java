@@ -56,6 +56,11 @@ public class Booking {
     @Builder.Default
     private BookingStatus status = BookingStatus.CONFIRMED;
 
+    @Enumerated(EnumType.STRING)
+    @Column(name = "quota_code", nullable = false)
+    @Builder.Default
+    private QuotaCode quotaCode = QuotaCode.GENERAL;
+
     @Column(nullable = false)
     private Double baseFare;
 

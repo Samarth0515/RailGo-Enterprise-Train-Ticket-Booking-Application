@@ -4,6 +4,7 @@ export const trainService = {
   async searchTrains(from, to, date, coachType = '', filters = {}) {
     const params = { from, to, date };
     if (coachType) params.coachType = coachType;
+    if (filters.quota) params.quota = filters.quota;
     if (filters.trainType) params.trainType = filters.trainType;
     if (filters.timeSlot) params.timeSlot = filters.timeSlot;
     if (filters.page !== undefined) params.page = filters.page;

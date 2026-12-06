@@ -50,6 +50,11 @@ public class ReservationHold {
     @Column(name = "coach_type", nullable = false)
     private CoachType coachType;
 
+    @Enumerated(EnumType.STRING)
+    @Column(name = "quota_code", nullable = false)
+    @Builder.Default
+    private QuotaCode quotaCode = QuotaCode.GENERAL;
+
     @Column(name = "route_version", nullable = false)
     private Integer routeVersion;
 

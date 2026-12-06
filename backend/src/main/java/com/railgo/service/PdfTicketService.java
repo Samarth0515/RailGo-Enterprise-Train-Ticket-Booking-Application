@@ -107,8 +107,11 @@ public class PdfTicketService {
                 addTableCell(passTable, p.getName(), boldFont, borderGray);
                 addTableCell(passTable, String.valueOf(p.getAge()), normalFont, borderGray);
                 addTableCell(passTable, p.getGender(), normalFont, borderGray);
-                addTableCell(passTable, p.getCoachNumber(), boldFont, borderGray);
-                addTableCell(passTable, p.getSeatNumber() + " (" + (p.getSeatType() != null ? p.getSeatType() : "Berth") + ")", boldFont, borderGray);
+                addTableCell(passTable, p.getCoachNumber() != null ? p.getCoachNumber() : "-", boldFont, borderGray);
+                String berthLabel = (p.getSeatNumber() != null)
+                        ? p.getSeatNumber() + " (" + (p.getSeatType() != null ? p.getSeatType() : "Berth") + ")"
+                        : (p.getQueueLabel() != null ? p.getQueueLabel() : "QUEUE");
+                addTableCell(passTable, berthLabel, boldFont, borderGray);
             }
             document.add(passTable);
 
