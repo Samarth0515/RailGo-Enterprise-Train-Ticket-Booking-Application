@@ -3,6 +3,7 @@ package com.railgo.service;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.railgo.dto.BookingDto;
+import com.railgo.dto.PaymentDto;
 import com.railgo.dto.TrainDto;
 import com.railgo.entity.*;
 import com.railgo.exception.BadRequestException;
@@ -20,6 +21,7 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.math.BigDecimal;
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -32,6 +34,7 @@ import java.util.stream.Collectors;
 public class BookingService {
 
     public static final String OP_CONFIRM_BOOKING = "CONFIRM_BOOKING";
+    public static final String OP_CANCEL_BOOKING = "CANCEL_BOOKING";
 
     private final BookingRepository bookingRepository;
     private final TrainScheduleRepository trainScheduleRepository;
@@ -42,12 +45,16 @@ public class BookingService {
     private final BookingIdempotencyRecordRepository idempotencyRepository;
     private final BookingAuditEventRepository auditEventRepository;
     private final PaymentRepository paymentRepository;
+    private final PaymentOrderRepository paymentOrderRepository;
+    private final RefundRepository refundRepository;
+    private final AdminReconciliationExceptionRepository reconciliationExceptionRepository;
     private final UserRepository userRepository;
     private final FareService fareService;
     private final TrainStopRepository trainStopRepository;
     private final RailwayTimeSupport railwayTimeSupport;
     private final ReservationHoldService reservationHoldService;
-    private final BookingPaymentAdapter bookingPaymentAdapter;
+    private final PaymentLifecycleService paymentLifecycleService;
+    private final PaymentGatewayRegistry paymentGatewayRegistry;
     private final NotificationOutboxService notificationOutboxService;
     private final DeadlockRetryHelper deadlockRetryHelper;
     private final ObjectMapper objectMapper;
@@ -58,6 +65,9 @@ public class BookingService {
 
     @Value("${app.booking.max-passengers:6}")
     private int maxPassengers;
+
+    @Value("${app.booking.cancellation-cutoff-minutes:30}")
+    private long cancellationCutoffMinutes;
 
     @Value("${app.scheduler.enabled:true}")
     private boolean schedulerEnabled;
@@ -74,12 +84,16 @@ public class BookingService {
             BookingIdempotencyRecordRepository idempotencyRepository,
             BookingAuditEventRepository auditEventRepository,
             PaymentRepository paymentRepository,
+            PaymentOrderRepository paymentOrderRepository,
+            RefundRepository refundRepository,
+            AdminReconciliationExceptionRepository reconciliationExceptionRepository,
             UserRepository userRepository,
             FareService fareService,
             TrainStopRepository trainStopRepository,
             RailwayTimeSupport railwayTimeSupport,
             ReservationHoldService reservationHoldService,
-            BookingPaymentAdapter bookingPaymentAdapter,
+            PaymentLifecycleService paymentLifecycleService,
+            PaymentGatewayRegistry paymentGatewayRegistry,
             NotificationOutboxService notificationOutboxService,
             DeadlockRetryHelper deadlockRetryHelper,
             ObjectMapper objectMapper,
@@ -93,12 +107,16 @@ public class BookingService {
         this.idempotencyRepository = idempotencyRepository;
         this.auditEventRepository = auditEventRepository;
         this.paymentRepository = paymentRepository;
+        this.paymentOrderRepository = paymentOrderRepository;
+        this.refundRepository = refundRepository;
+        this.reconciliationExceptionRepository = reconciliationExceptionRepository;
         this.userRepository = userRepository;
         this.fareService = fareService;
         this.trainStopRepository = trainStopRepository;
         this.railwayTimeSupport = railwayTimeSupport;
         this.reservationHoldService = reservationHoldService;
-        this.bookingPaymentAdapter = bookingPaymentAdapter;
+        this.paymentLifecycleService = paymentLifecycleService;
+        this.paymentGatewayRegistry = paymentGatewayRegistry;
         this.notificationOutboxService = notificationOutboxService;
         this.deadlockRetryHelper = deadlockRetryHelper;
         this.objectMapper = objectMapper;
@@ -181,12 +199,19 @@ public class BookingService {
             Optional<BookingIdempotencyRecord> existing = idempotencyRepository
                     .findByActorUserIdAndOperationAndIdempotencyKey(userId, OP_CONFIRM_BOOKING, idemKey);
             if (existing.isPresent()) {
-                return resolveIdempotentBookingReplay(existing.get(), fingerprint);
+                BookingDto.BookingResponse replayed = resolveIdempotentBookingReplay(existing.get(), fingerprint);
+                if (replayed.getStatus() == BookingStatus.PENDING && replayed.getPaymentOrder() == null) {
+                    PaymentDto.PaymentOrderResponse orderResp = paymentLifecycleService
+                            .createOrGetOrderForBooking(replayed.getPnr(), request.getPaymentMethod(), userId);
+                    replayed.setPaymentOrder(orderResp);
+                }
+                return replayed;
             }
         }
 
+        BookingDto.BookingResponse created;
         try {
-            return deadlockRetryHelper.executeWithDeadlockRetry(() ->
+            created = deadlockRetryHelper.executeWithDeadlockRetry(() ->
                     requiresNewTx.execute(txStatus -> createBookingInternal(request, userId, idemKey, fingerprint))
             );
         } catch (HoldExpiredInternalException expiredEx) {
@@ -200,11 +225,23 @@ public class BookingService {
                 Optional<BookingIdempotencyRecord> winner = idempotencyRepository
                         .findByActorUserIdAndOperationAndIdempotencyKey(userId, OP_CONFIRM_BOOKING, idemKey);
                 if (winner.isPresent()) {
-                    return resolveIdempotentBookingReplay(winner.get(), fingerprint);
+                    BookingDto.BookingResponse replayed = resolveIdempotentBookingReplay(winner.get(), fingerprint);
+                    if (replayed.getStatus() == BookingStatus.PENDING && replayed.getPaymentOrder() == null) {
+                        PaymentDto.PaymentOrderResponse orderResp = paymentLifecycleService
+                                .createOrGetOrderForBooking(replayed.getPnr(), request.getPaymentMethod(), userId);
+                        replayed.setPaymentOrder(orderResp);
+                    }
+                    return replayed;
                 }
             }
             throw ex;
         }
+
+        // Create authoritative PaymentOrder outside DB row lock transactions
+        PaymentDto.PaymentOrderResponse orderResp = paymentLifecycleService
+                .createOrGetOrderForBooking(created.getPnr(), request.getPaymentMethod(), userId);
+        created.setPaymentOrder(orderResp);
+        return created;
     }
 
     private BookingDto.BookingResponse createBookingInternal(
@@ -460,6 +497,57 @@ public class BookingService {
         }
 
         String pnr = generateUniquePnr();
+
+        // Ensure every PENDING booking has an authoritative ReservationHold backing its HELD seat legs
+        if (lockedHold == null) {
+            Instant holdExpiresAt = nowInstant.plusSeconds(seatLockTimeoutMinutes * 60L);
+            String generatedHoldId = "HLD-" + UUID.randomUUID().toString().replace("-", "").substring(0, 16).toUpperCase();
+            lockedHold = ReservationHold.builder()
+                    .holdId(generatedHoldId)
+                    .ownerUserId(userId)
+                    .trainSchedule(schedule)
+                    .fromStation(fromStation)
+                    .toStation(toStation)
+                    .fromStopNumber(fromSeq)
+                    .toStopNumber(toSeq)
+                    .coachType(request.getCoachType())
+                    .routeVersion(train.getRouteVersion())
+                    .seatCount(allocatedSeatsForPassengers.size())
+                    .status(HoldStatus.ACTIVE)
+                    .expiresAt(holdExpiresAt)
+                    .policyVersion(policyVersion)
+                    .baseFareMinor(baseFareMinor)
+                    .reservationFeeMinor(reservationFeeMinor)
+                    .gstMinor(gstMinor)
+                    .totalAmountMinor(totalAmountMinor)
+                    .createdAt(nowInstant)
+                    .updatedAt(nowInstant)
+                    .build();
+
+            List<ReservationHoldItem> items = new ArrayList<>();
+            for (Seat s : allocatedSeatsForPassengers) {
+                items.add(ReservationHoldItem.builder()
+                        .reservationHold(lockedHold)
+                        .seat(s)
+                        .coachNumber(s.getCoach().getCoachNumber())
+                        .seatNumber(s.getSeatNumber())
+                        .seatType(s.getSeatType())
+                        .build());
+            }
+            lockedHold.setItems(items);
+            lockedHold = reservationHoldRepository.saveAndFlush(lockedHold);
+
+            LocalDateTime heldUntilLocal = LocalDateTime.ofInstant(holdExpiresAt, railwayTimeSupport.railwayZone());
+            for (SeatLegInventory leg : legsToConfirm) {
+                leg.setStatus(SeatLegStatus.HELD);
+                leg.setBooking(null);
+                leg.setHoldId(lockedHold.getHoldId());
+                leg.setLockedUntil(heldUntilLocal);
+                leg.setLockedByUserId(userId);
+            }
+            seatLegInventoryRepository.saveAll(legsToConfirm);
+        }
+
         Booking booking = Booking.builder()
                 .pnr(pnr)
                 .user(user)
@@ -475,7 +563,7 @@ public class BookingService {
                 .departureInstant(segment.departureInstant())
                 .arrivalInstant(segment.arrivalInstant())
                 .bookingDate(nowLocal)
-                .status(BookingStatus.CONFIRMED)
+                .status(BookingStatus.PENDING)
                 .baseFare(FareService.minorToMajorDouble(baseFareMinor))
                 .reservationFee(FareService.minorToMajorDouble(reservationFeeMinor))
                 .gst(FareService.minorToMajorDouble(gstMinor))
@@ -485,7 +573,7 @@ public class BookingService {
                 .gstMinor(gstMinor)
                 .totalAmountMinor(totalAmountMinor)
                 .farePolicyVersion(policyVersion)
-                .holdId(lockedHold != null ? lockedHold.getHoldId() : null)
+                .holdId(lockedHold.getHoldId())
                 .snapshotTrainNumber(train.getTrainNumber())
                 .snapshotTrainName(train.getTrainName())
                 .snapshotFromStationCode(fromStation.getCode())
@@ -511,73 +599,26 @@ public class BookingService {
                     .allocatedSeatNumber(allocatedSeat.getSeatNumber())
                     .allocatedSeatType(allocatedSeat.getSeatType())
                     .seatId(allocatedSeat.getId())
+                    .status(BookingStatus.PENDING)
                     .build());
         }
 
         booking.setPassengers(passengers);
         Booking savedBooking = bookingRepository.saveAndFlush(booking);
 
-        if (lockedHold != null) {
-            lockedHold.setStatus(HoldStatus.CONFIRMED);
-            lockedHold.setConfirmedBookingId(savedBooking.getId());
-            lockedHold.setUpdatedAt(nowInstant);
-            reservationHoldRepository.saveAndFlush(lockedHold);
-
-            auditEventRepository.save(BookingAuditEvent.builder()
-                    .actorUserId(userId)
-                    .entityType("RESERVATION_HOLD")
-                    .entityRef(lockedHold.getHoldId())
-                    .fromState(HoldStatus.ACTIVE.name())
-                    .toState(HoldStatus.CONFIRMED.name())
-                    .summary("Hold confirmed into PNR " + pnr)
-                    .createdAt(nowInstant)
-                    .build());
-        }
-
-        for (SeatLegInventory leg : legsToConfirm) {
-            leg.setStatus(SeatLegStatus.BOOKED);
-            leg.setBooking(savedBooking);
-            leg.setHoldId(null);
-            leg.setLockedUntil(null);
-            leg.setLockedByUserId(null);
-        }
-        seatLegInventoryRepository.saveAll(legsToConfirm);
-
-        BookingPaymentAdapter.PaymentCaptureResult captureResult = bookingPaymentAdapter.authorizeAndCapture(
-                userId, pnr, totalAmountMinor, request.getPaymentMethod(), request.getPaymentReference());
-
-        Payment payment = Payment.builder()
-                .booking(savedBooking)
-                .transactionId(captureResult.transactionId())
-                .amount(FareService.minorToMajorDouble(captureResult.capturedAmountMinor()))
-                .paymentMethod(request.getPaymentMethod())
-                .status(captureResult.status())
-                .paymentReference(captureResult.paymentReference())
-                .createdAt(nowLocal)
-                .build();
-        paymentRepository.save(payment);
-
         auditEventRepository.save(BookingAuditEvent.builder()
                 .actorUserId(userId)
                 .entityType("BOOKING")
                 .entityRef(pnr)
                 .fromState(null)
-                .toState(BookingStatus.CONFIRMED.name())
-                .summary("Confirmed booking PNR " + pnr + " for " + passengers.size() + " passenger(s) ["
-                        + fromStation.getCode() + "->" + toStation.getCode() + "], minorAmount=" + totalAmountMinor)
+                .toState(BookingStatus.PENDING.name())
+                .summary("Created PENDING booking PNR " + pnr + " under hold " + lockedHold.getHoldId()
+                        + " for " + passengers.size() + " passenger(s), minorAmount=" + totalAmountMinor)
                 .createdAt(nowInstant)
                 .build());
 
-        notificationOutboxService.enqueue(
-                user,
-                savedBooking,
-                NotificationType.BOOKING_CONFIRMED,
-                "Ticket Confirmed: PNR " + pnr,
-                "Your booking for " + train.getTrainName() + " (" + train.getTrainNumber() + ") boarding on "
-                        + segment.boardingDate() + " is confirmed!"
-        );
-
-        BookingDto.BookingResponse response = mapBookingToResponse(savedBooking, fromStop.getDepartureTime(), toStop.getArrivalTime(), payment);
+        BookingDto.BookingResponse response = mapBookingToResponse(
+                savedBooking, fromStop.getDepartureTime(), toStop.getArrivalTime(), null, null, List.of());
 
         if (idemKey != null) {
             idempotencyRepository.saveAndFlush(BookingIdempotencyRecord.builder()
@@ -631,8 +672,11 @@ public class BookingService {
         }
         List<Payment> payments = paymentRepository.findByBooking(booking);
         Payment latestPayment = payments.isEmpty() ? null : payments.get(payments.size() - 1);
+        List<PaymentOrder> orders = paymentOrderRepository.findByBookingOrderByCreatedAtDesc(booking);
+        PaymentOrder latestOrder = orders.isEmpty() ? null : orders.get(0);
+        List<Refund> refunds = refundRepository.findByBookingOrderByCreatedAtDesc(booking);
 
-        return mapBookingToResponse(booking, depTime, arrTime, latestPayment);
+        return mapBookingToResponse(booking, depTime, arrTime, latestPayment, latestOrder, refunds);
     }
 
     @Transactional(readOnly = true)
@@ -646,88 +690,525 @@ public class BookingService {
                 .collect(Collectors.toList());
     }
 
-    @Transactional
+    @Transactional(readOnly = true)
+    public BookingDto.CancellationPreviewResponse previewCancellation(String pnr, List<Long> passengerIds, Long userId) {
+        Booking booking = bookingRepository.findByPnrAndUserId(pnr, userId)
+                .orElseThrow(() -> new ResourceNotFoundException("Booking not found with PNR: " + pnr));
+
+        Instant nowInstant = railwayTimeSupport.nowInstant();
+        CancellationQuote quote = computeCancellationQuote(booking, passengerIds, true, nowInstant);
+
+        List<BookingDto.PassengerResponse> eligiblePax = quote.activePassengers().stream()
+                .map(this::toPassengerResponse)
+                .toList();
+
+        return BookingDto.CancellationPreviewResponse.builder()
+                .pnr(booking.getPnr())
+                .bookingStatus(booking.getStatus())
+                .eligible(quote.eligible())
+                .eligibilityReason(quote.eligibilityReason())
+                .policyVersion(booking.getFarePolicyVersion() != null ? booking.getFarePolicyVersion() : fareService.getFarePolicyVersion())
+                .fullCancellation(quote.fullCancellation())
+                .activePassengerCount(quote.activePassengers().size())
+                .selectedPassengerCount(quote.selectedPassengers().size())
+                .capturedTotalMinor(quote.capturedTotalMinor())
+                .capturedTotal(FareService.minorToMajorDouble(quote.capturedTotalMinor()))
+                .alreadyRefundedMinor(quote.alreadyRefundedMinor())
+                .alreadyRefunded(FareService.minorToMajorDouble(quote.alreadyRefundedMinor()))
+                .cancellationFeeMinor(quote.feeMinor())
+                .cancellationFee(FareService.minorToMajorDouble(quote.feeMinor()))
+                .refundAmountMinor(quote.refundMinor())
+                .refundAmount(FareService.minorToMajorDouble(quote.refundMinor()))
+                .departureInstant(quote.departureInstant())
+                .cancellationCutoffAt(quote.cutoffInstant())
+                .eligiblePassengers(eligiblePax)
+                .build();
+    }
+
     public BookingDto.CancelBookingResponse cancelUserBooking(String pnr, Long userId) {
-        Booking booking = bookingRepository.findWithLockByPnrAndUserId(pnr, userId)
-                .orElseThrow(() -> new ResourceNotFoundException("Booking not found with PNR: " + pnr));
-        return performCancellation(booking, pnr, userId);
+        return cancelUserBooking(pnr, null, null, userId);
     }
 
-    @Transactional
+    public BookingDto.CancelBookingResponse cancelUserBooking(
+            String pnr,
+            BookingDto.CancelBookingRequest request,
+            String headerIdempotencyKey,
+            Long userId) {
+        return executeCancellationWithExternalRefund(pnr, request, headerIdempotencyKey, userId, false);
+    }
+
     public BookingDto.CancelBookingResponse cancelBookingAsAdmin(String pnr, Long adminUserId) {
-        Booking booking = bookingRepository.findWithLockByPnr(pnr)
-                .orElseThrow(() -> new ResourceNotFoundException("Booking not found with PNR: " + pnr));
-        log.info("Admin userId={} initiated cancellation for booking PNR={}", adminUserId, pnr);
-        return performCancellation(booking, pnr, adminUserId);
+        return cancelBookingAsAdmin(pnr, null, adminUserId);
     }
 
-    private BookingDto.CancelBookingResponse performCancellation(Booking booking, String pnr, Long actorUserId) {
-        if (booking.getStatus() == BookingStatus.CANCELLED) {
-            throw new BadRequestException("Booking with PNR " + pnr + " is already cancelled");
+    public BookingDto.CancelBookingResponse cancelBookingAsAdmin(
+            String pnr,
+            BookingDto.CancelBookingRequest request,
+            Long adminUserId) {
+        log.info("Admin userId={} initiated cancellation for booking PNR={}", adminUserId, pnr);
+        return executeCancellationWithExternalRefund(pnr, request, null, adminUserId, true);
+    }
+
+    private BookingDto.CancelBookingResponse executeCancellationWithExternalRefund(
+            String pnr,
+            BookingDto.CancelBookingRequest request,
+            String headerIdempotencyKey,
+            Long actorUserId,
+            boolean isAdmin) {
+
+        String bodyIdem = request != null ? request.getIdempotencyKey() : null;
+        String idemKey = resolveIdempotencyKey(headerIdempotencyKey, bodyIdem);
+        List<Long> requestedPaxIds = request != null ? request.getPassengerIds() : null;
+        String reason = request != null && request.getReason() != null && !request.getReason().isBlank()
+                ? request.getReason().trim() : (isAdmin ? "Admin-initiated cancellation" : "Passenger requested cancellation");
+        String fingerprint = computeCancelFingerprint(pnr, requestedPaxIds);
+
+        if (idemKey != null) {
+            Optional<BookingIdempotencyRecord> existing = idempotencyRepository
+                    .findByActorUserIdAndOperationAndIdempotencyKey(actorUserId, OP_CANCEL_BOOKING, idemKey);
+            if (existing.isPresent()) {
+                return resolveIdempotentCancelReplay(existing.get(), fingerprint);
+            }
         }
 
+        PendingCancellationContext pending;
+        try {
+            pending = deadlockRetryHelper.executeWithDeadlockRetry(() ->
+                    requiresNewTx.execute(tx -> prepareCancellationInTx(pnr, requestedPaxIds, reason, idemKey, actorUserId, isAdmin))
+            );
+        } catch (DataIntegrityViolationException ex) {
+            if (idemKey != null) {
+                Optional<BookingIdempotencyRecord> winner = idempotencyRepository
+                        .findByActorUserIdAndOperationAndIdempotencyKey(actorUserId, OP_CANCEL_BOOKING, idemKey);
+                if (winner.isPresent()) {
+                    return resolveIdempotentCancelReplay(winner.get(), fingerprint);
+                }
+            }
+            throw ex;
+        }
+
+        // Execute external provider refund call strictly outside DB lock transactions
+        PaymentGateway.ProviderRefundResult refundResult;
+        if (pending.refundMinor() <= 0) {
+            refundResult = new PaymentGateway.ProviderRefundResult(true, pending.refundId(), null);
+        } else {
+            PaymentGateway gateway = paymentGatewayRegistry.getByProvider(pending.provider());
+            String providerRef = pending.providerPaymentId() != null ? pending.providerPaymentId() : pending.pnr();
+            refundResult = gateway.initiateRefund(providerRef, pending.refundMinor(), pending.refundId());
+        }
+
+        BookingDto.CancelBookingResponse response = requiresNewTx.execute(tx ->
+                finalizeRefundInTx(pending, refundResult, idemKey, fingerprint, actorUserId)
+        );
+        return response;
+    }
+
+    private PendingCancellationContext prepareCancellationInTx(
+            String pnr,
+            List<Long> requestedPaxIds,
+            String reason,
+            String idemKey,
+            Long actorUserId,
+            boolean isAdmin) {
+
+        Booking booking = isAdmin
+                ? bookingRepository.findWithLockByPnr(pnr)
+                        .orElseThrow(() -> new ResourceNotFoundException("Booking not found with PNR: " + pnr))
+                : bookingRepository.findWithLockByPnrAndUserId(pnr, actorUserId)
+                        .orElseThrow(() -> new ResourceNotFoundException("Booking not found with PNR: " + pnr));
+
+        Instant nowInstant = railwayTimeSupport.nowInstant();
+        LocalDateTime nowLocal = railwayTimeSupport.nowDateTime();
+
+        CancellationQuote quote = computeCancellationQuote(booking, requestedPaxIds, !isAdmin, nowInstant);
+        if (!quote.eligible()) {
+            if (booking.getStatus() == BookingStatus.CANCELLED) {
+                throw new ConflictException(quote.eligibilityReason());
+            }
+            throw new BadRequestException(quote.eligibilityReason());
+        }
+
+        List<Passenger> selectedPassengers = quote.selectedPassengers();
+        Set<Long> cancelledSeatIds = selectedPassengers.stream()
+                .map(Passenger::getSeatId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+
+        // Lock and release ONLY this booking's BOOKED legs belonging to the cancelled seat(s)
         List<SeatLegInventory> allocatedLegs = seatLegInventoryRepository.findWithLockByBookingId(booking.getId());
-        if (!allocatedLegs.isEmpty()) {
-            for (SeatLegInventory leg : allocatedLegs) {
+        List<SeatLegInventory> legsToRelease = new ArrayList<>();
+        for (SeatLegInventory leg : allocatedLegs) {
+            if (leg.getStatus() == SeatLegStatus.BOOKED
+                    && leg.getBooking() != null
+                    && Objects.equals(leg.getBooking().getId(), booking.getId())
+                    && (cancelledSeatIds.isEmpty() || cancelledSeatIds.contains(leg.getSeat().getId()))) {
                 leg.setStatus(SeatLegStatus.AVAILABLE);
                 leg.setBooking(null);
                 leg.setHoldId(null);
                 leg.setLockedUntil(null);
                 leg.setLockedByUserId(null);
+                legsToRelease.add(leg);
             }
-            seatLegInventoryRepository.saveAll(allocatedLegs);
+        }
+        if (!legsToRelease.isEmpty()) {
+            seatLegInventoryRepository.saveAll(legsToRelease);
         }
 
-        LocalDateTime nowLocal = railwayTimeSupport.nowDateTime();
-        Instant nowInstant = railwayTimeSupport.nowInstant();
-        double refund = fareService.calculateCancellationRefund(booking.getTotalAmount(), booking.getCoachType());
-        double cancellationFee = fareService.getCancellationFee(booking.getCoachType());
+        String refundId = "RFD-" + UUID.randomUUID().toString().replace("-", "").substring(0, 18).toUpperCase();
+        String effectiveIdem = idemKey != null ? idemKey : "rfd-" + refundId;
 
+        for (Passenger pax : selectedPassengers) {
+            pax.setStatus(BookingStatus.CANCELLED);
+            pax.setCancelledAt(nowLocal);
+            pax.setRefundId(refundId);
+        }
+
+        int remainingActiveCount = quote.activePassengers().size() - selectedPassengers.size();
+        boolean fullCancellation = remainingActiveCount == 0;
         BookingStatus prevStatus = booking.getStatus();
-        booking.setStatus(BookingStatus.CANCELLED);
-        booking.setCancelledAt(nowLocal);
-        booking.setCancellationRefund(refund);
+        BookingStatus nextStatus = fullCancellation ? BookingStatus.CANCELLED : BookingStatus.CONFIRMED;
+        booking.setStatus(nextStatus);
+        if (fullCancellation) {
+            booking.setCancelledAt(nowLocal);
+        }
+        long cumulativeRefundMinor = quote.alreadyRefundedMinor() + quote.refundMinor();
+        booking.setCancellationRefund(FareService.minorToMajorDouble(cumulativeRefundMinor));
         bookingRepository.save(booking);
 
-        String refundTxnId = "REF" + nowInstant.toEpochMilli() + (100 + RANDOM.nextInt(900));
-        Payment refundPayment = Payment.builder()
+        String policyVersion = booking.getFarePolicyVersion() != null
+                ? booking.getFarePolicyVersion() : fareService.getFarePolicyVersion();
+        Refund refund = Refund.builder()
+                .refundId(refundId)
                 .booking(booking)
-                .transactionId(refundTxnId)
-                .amount(refund)
-                .paymentMethod(PaymentMethod.UPI)
-                .status(PaymentStatus.REFUNDED)
-                .paymentReference("CANCEL-" + pnr)
-                .createdAt(nowLocal)
+                .paymentOrderId(quote.paymentOrderId())
+                .ownerUserId(booking.getUser().getId())
+                .amountMinor(quote.refundMinor())
+                .feeMinor(quote.feeMinor())
+                .currency("INR")
+                .paymentMethod(quote.method())
+                .provider(quote.provider())
+                .status(RefundStatus.REQUESTED)
+                .policyVersion(policyVersion)
+                .reason(reason)
+                .idempotencyKey(effectiveIdem)
+                .createdAt(nowInstant)
                 .build();
-        paymentRepository.save(refundPayment);
+        Refund savedRefund = refundRepository.saveAndFlush(refund);
 
         auditEventRepository.save(BookingAuditEvent.builder()
                 .actorUserId(actorUserId)
                 .entityType("BOOKING")
                 .entityRef(pnr)
                 .fromState(prevStatus.name())
-                .toState(BookingStatus.CANCELLED.name())
-                .summary("Cancelled booking PNR " + pnr + ", released " + allocatedLegs.size() + " leg(s), refund=" + refund)
+                .toState(nextStatus.name())
+                .summary((fullCancellation ? "Cancelled booking" : "Partial-cancelled " + selectedPassengers.size() + " pax on")
+                        + " PNR " + pnr + ", released " + legsToRelease.size()
+                        + " leg(s), refundMinor=" + quote.refundMinor() + ", refundId=" + refundId)
                 .createdAt(nowInstant)
                 .build());
 
-        notificationOutboxService.enqueue(
-                booking.getUser(),
-                booking,
-                NotificationType.REFUND_PROCESSED,
-                "Booking Cancelled: PNR " + pnr,
-                "Your booking has been cancelled. Refund of ₹" + refund + " has been initiated to your original payment method."
+        List<Long> cancelledPassengerIds = selectedPassengers.stream().map(Passenger::getId).toList();
+        return new PendingCancellationContext(
+                booking.getId(),
+                booking.getUser().getId(),
+                pnr,
+                savedRefund.getId(),
+                refundId,
+                nextStatus,
+                !fullCancellation,
+                cancelledPassengerIds,
+                remainingActiveCount,
+                booking.getTotalAmount(),
+                quote.feeMinor(),
+                quote.refundMinor(),
+                quote.method(),
+                quote.provider(),
+                quote.providerPaymentId()
         );
-
-        return BookingDto.CancelBookingResponse.builder()
-                .pnr(pnr)
-                .status(BookingStatus.CANCELLED)
-                .totalAmount(booking.getTotalAmount())
-                .cancellationFee(cancellationFee)
-                .refundAmount(refund)
-                .message("Booking successfully cancelled. Refund of ₹" + refund + " initiated.")
-                .build();
     }
+
+    private BookingDto.CancelBookingResponse finalizeRefundInTx(
+            PendingCancellationContext pending,
+            PaymentGateway.ProviderRefundResult result,
+            String idemKey,
+            String fingerprint,
+            Long actorUserId) {
+
+        Instant nowInstant = railwayTimeSupport.nowInstant();
+        LocalDateTime nowLocal = railwayTimeSupport.nowDateTime();
+
+        Refund refund = refundRepository.findWithLockByRefundId(pending.refundId()).orElseThrow();
+        Booking booking = bookingRepository.findById(pending.bookingId()).orElseThrow();
+
+        if (result.succeeded()) {
+            refund.setStatus(RefundStatus.SUCCEEDED);
+            refund.setProviderRefundId(result.providerRefundId());
+            refund.setCompletedAt(nowInstant);
+        } else {
+            refund.setStatus(RefundStatus.FAILED);
+            refund.setFailureReason(result.failureReason());
+        }
+        refundRepository.save(refund);
+
+        double feeMajor = FareService.minorToMajorDouble(pending.feeMinor());
+        double refundMajor = FareService.minorToMajorDouble(pending.refundMinor());
+        String msg;
+
+        if (result.succeeded()) {
+            if (pending.refundMinor() > 0) {
+                paymentRepository.save(Payment.builder()
+                        .booking(booking)
+                        .transactionId(pending.refundId())
+                        .amount(refundMajor)
+                        .paymentMethod(pending.refundMethod())
+                        .status(PaymentStatus.REFUNDED)
+                        .paymentReference(result.providerRefundId() != null ? result.providerRefundId() : "CANCEL-" + pending.pnr())
+                        .createdAt(nowLocal)
+                        .build());
+            }
+            notificationOutboxService.enqueue(
+                    booking.getUser(),
+                    booking,
+                    NotificationType.REFUND_PROCESSED,
+                    "Booking Cancellation Refunded: PNR " + pending.pnr(),
+                    (pending.partialCancellation() ? "Partial cancellation processed. " : "Your booking has been cancelled. ")
+                            + "Refund of ₹" + refundMajor + " (" + pending.refundId() + ") succeeded to your "
+                            + pending.refundMethod() + " account."
+            );
+            msg = (pending.partialCancellation() ? "Selected passenger(s) cancelled. " : "Booking successfully cancelled. ")
+                    + "Refund of ₹" + refundMajor + " succeeded.";
+        } else {
+            reconciliationExceptionRepository.save(AdminReconciliationException.builder()
+                    .exceptionType("REFUND_FAILED")
+                    .bookingId(booking.getId())
+                    .pnr(pending.pnr())
+                    .refundId(pending.refundId())
+                    .amountMinor(pending.refundMinor())
+                    .details("Provider refund failed for " + pending.refundId() + ": " + result.failureReason())
+                    .status(ReconciliationStatus.OPEN)
+                    .createdAt(nowInstant)
+                    .build());
+
+            notificationOutboxService.enqueue(
+                    booking.getUser(),
+                    booking,
+                    NotificationType.REFUND_PROCESSED,
+                    "Cancellation Recorded — Refund Pending Review: PNR " + pending.pnr(),
+                    "Your seats were released, but refund " + pending.refundId() + " (₹" + refundMajor
+                            + ") failed at provider and has been queued for admin retry."
+            );
+            msg = "Cancellation completed and seats released, but refund " + pending.refundId()
+                    + " failed at provider and is queued for admin retry.";
+        }
+
+        BookingDto.CancelBookingResponse response = BookingDto.CancelBookingResponse.builder()
+                .pnr(pending.pnr())
+                .status(pending.bookingStatus())
+                .totalAmount(pending.bookingTotalAmount())
+                .cancellationFee(feeMajor)
+                .refundAmount(refundMajor)
+                .message(msg)
+                .refundId(pending.refundId())
+                .refundStatus(refund.getStatus())
+                .paymentMethod(pending.refundMethod())
+                .feeMinor(pending.feeMinor())
+                .refundAmountMinor(pending.refundMinor())
+                .partialCancellation(pending.partialCancellation())
+                .cancelledPassengerIds(pending.cancelledPassengerIds())
+                .remainingActivePassengers(pending.remainingActivePassengers())
+                .build();
+
+        if (idemKey != null) {
+            idempotencyRepository.saveAndFlush(BookingIdempotencyRecord.builder()
+                    .actorUserId(actorUserId)
+                    .operation(OP_CANCEL_BOOKING)
+                    .idempotencyKey(idemKey)
+                    .requestFingerprint(fingerprint)
+                    .responseStatus(200)
+                    .responseBody(serializeJson(response))
+                    .resourceId(pending.refundId())
+                    .createdAt(nowInstant)
+                    .build());
+        }
+
+        return response;
+    }
+
+    private CancellationQuote computeCancellationQuote(
+            Booking booking,
+            List<Long> requestedPassengerIds,
+            boolean enforceCutoff,
+            Instant nowInstant) {
+
+        Instant depInstant = booking.getDepartureInstant();
+        if (depInstant == null) {
+            TrainStop fromStop = trainStopRepository.findByTrainAndStation(
+                    booking.getTrainSchedule().getTrain(), booking.getFromStation()).orElse(null);
+            if (fromStop != null) {
+                depInstant = railwayTimeSupport.resolveDepartureInstant(booking.getTrainSchedule(), fromStop);
+            } else {
+                depInstant = nowInstant.plusSeconds(3600);
+            }
+        }
+        Instant cutoffInstant = depInstant.minusSeconds(Math.max(0L, cancellationCutoffMinutes) * 60L);
+
+        List<Passenger> allPassengers = booking.getPassengers();
+        List<Passenger> activePassengers = allPassengers.stream()
+                .filter(p -> p.getStatus() != BookingStatus.CANCELLED)
+                .toList();
+
+        CapturedSource capturedSource = resolveCapturedSource(booking);
+        long capturedTotalMinor = capturedSource.capturedMinor();
+        long alreadyRefundedMinor = refundRepository.sumNonFailedRefundMinorByBookingId(booking.getId());
+
+        if (booking.getStatus() != BookingStatus.CONFIRMED || activePassengers.isEmpty()) {
+            return new CancellationQuote(false,
+                    booking.getStatus() == BookingStatus.CANCELLED
+                            ? "Booking with PNR " + booking.getPnr() + " is already cancelled"
+                            : "Only confirmed bookings can be cancelled for a refund (current status: " + booking.getStatus() + ")",
+                    depInstant, cutoffInstant, true, activePassengers, List.of(),
+                    capturedTotalMinor, alreadyRefundedMinor, 0L, 0L,
+                    capturedSource.method(), capturedSource.provider(),
+                    capturedSource.paymentOrderId(), capturedSource.providerPaymentId());
+        }
+
+        if (capturedTotalMinor <= 0) {
+            return new CancellationQuote(false,
+                    "No captured payment found for booking " + booking.getPnr(),
+                    depInstant, cutoffInstant, true, activePassengers, List.of(),
+                    0L, alreadyRefundedMinor, 0L, 0L,
+                    capturedSource.method(), capturedSource.provider(),
+                    capturedSource.paymentOrderId(), capturedSource.providerPaymentId());
+        }
+
+        if (enforceCutoff && !nowInstant.isBefore(cutoffInstant)) {
+            return new CancellationQuote(false,
+                    "Online cancellation closes " + cancellationCutoffMinutes + " minutes before scheduled departure",
+                    depInstant, cutoffInstant, true, activePassengers, List.of(),
+                    capturedTotalMinor, alreadyRefundedMinor, 0L, 0L,
+                    capturedSource.method(), capturedSource.provider(),
+                    capturedSource.paymentOrderId(), capturedSource.providerPaymentId());
+        }
+
+        List<Passenger> selectedPassengers;
+        if (requestedPassengerIds == null || requestedPassengerIds.isEmpty()) {
+            selectedPassengers = activePassengers;
+        } else {
+            Set<Long> uniqueReq = new LinkedHashSet<>(requestedPassengerIds);
+            Map<Long, Passenger> byId = allPassengers.stream()
+                    .collect(Collectors.toMap(Passenger::getId, p -> p));
+            selectedPassengers = new ArrayList<>();
+            for (Long pid : uniqueReq) {
+                Passenger match = byId.get(pid);
+                if (match == null) {
+                    throw new BadRequestException("Passenger " + pid + " does not belong to booking " + booking.getPnr());
+                }
+                if (match.getStatus() == BookingStatus.CANCELLED) {
+                    throw new ConflictException("Passenger " + match.getName() + " (#" + pid + ") is already cancelled");
+                }
+                selectedPassengers.add(match);
+            }
+        }
+
+        int totalPax = Math.max(1, allPassengers.size());
+        int selectedCount = selectedPassengers.size();
+        boolean fullCancellation = selectedCount == activePassengers.size();
+
+        long wholeBookingFeeMinor = FareService.toMinorUnits(
+                BigDecimal.valueOf(fareService.getCancellationFee(booking.getCoachType())));
+        List<Refund> existingRefunds = refundRepository.findByBookingOrderByCreatedAtDesc(booking);
+        long alreadyFeesMinor = existingRefunds.stream()
+                .filter(r -> r.getStatus() != RefundStatus.FAILED)
+                .mapToLong(Refund::getFeeMinor)
+                .sum();
+
+        long grossShareMinor;
+        long feeMinor;
+        if (fullCancellation && alreadyRefundedMinor == 0 && alreadyFeesMinor == 0) {
+            grossShareMinor = capturedTotalMinor;
+            feeMinor = Math.min(grossShareMinor, wholeBookingFeeMinor);
+        } else if (fullCancellation) {
+            grossShareMinor = Math.max(0L, capturedTotalMinor - alreadyRefundedMinor - alreadyFeesMinor);
+            feeMinor = Math.min(grossShareMinor, Math.max(0L, wholeBookingFeeMinor - alreadyFeesMinor));
+        } else {
+            grossShareMinor = Math.round((double) capturedTotalMinor * selectedCount / totalPax);
+            feeMinor = Math.min(grossShareMinor, Math.round((double) wholeBookingFeeMinor * selectedCount / totalPax));
+        }
+
+        long refundMinor = Math.max(0L, grossShareMinor - feeMinor);
+        long maxAllowedRefundMinor = Math.max(0L, capturedTotalMinor - alreadyRefundedMinor);
+        if (refundMinor > maxAllowedRefundMinor) {
+            refundMinor = maxAllowedRefundMinor;
+        }
+
+        return new CancellationQuote(true, null, depInstant, cutoffInstant, fullCancellation,
+                activePassengers, selectedPassengers, capturedTotalMinor, alreadyRefundedMinor,
+                feeMinor, refundMinor, capturedSource.method(), capturedSource.provider(),
+                capturedSource.paymentOrderId(), capturedSource.providerPaymentId());
+    }
+
+    private CapturedSource resolveCapturedSource(Booking booking) {
+        List<PaymentOrder> orders = paymentOrderRepository.findByBookingOrderByCreatedAtDesc(booking);
+        for (PaymentOrder order : orders) {
+            if (order.getStatus() == PaymentOrderStatus.CAPTURED) {
+                return new CapturedSource(order.getAmountMinor(), order.getPaymentMethod(),
+                        order.getProvider(), order.getId(), order.getProviderPaymentId());
+            }
+        }
+        List<Payment> payments = paymentRepository.findByBooking(booking);
+        for (Payment p : payments) {
+            if (p.getStatus() == PaymentStatus.SUCCESS) {
+                long minor = FareService.toMinorUnits(BigDecimal.valueOf(p.getAmount()));
+                return new CapturedSource(minor, p.getPaymentMethod(),
+                        "MOCK", null, p.getPaymentReference());
+            }
+        }
+        return new CapturedSource(0L, PaymentMethod.UPI, "MOCK", null, null);
+    }
+
+    private record CapturedSource(
+            long capturedMinor,
+            PaymentMethod method,
+            String provider,
+            Long paymentOrderId,
+            String providerPaymentId
+    ) {}
+
+    private record CancellationQuote(
+            boolean eligible,
+            String eligibilityReason,
+            Instant departureInstant,
+            Instant cutoffInstant,
+            boolean fullCancellation,
+            List<Passenger> activePassengers,
+            List<Passenger> selectedPassengers,
+            long capturedTotalMinor,
+            long alreadyRefundedMinor,
+            long feeMinor,
+            long refundMinor,
+            PaymentMethod method,
+            String provider,
+            Long paymentOrderId,
+            String providerPaymentId
+    ) {}
+
+    private record PendingCancellationContext(
+            Long bookingId,
+            Long ownerUserId,
+            String pnr,
+            Long refundDbId,
+            String refundId,
+            BookingStatus bookingStatus,
+            boolean partialCancellation,
+            List<Long> cancelledPassengerIds,
+            int remainingActivePassengers,
+            Double bookingTotalAmount,
+            long feeMinor,
+            long refundMinor,
+            PaymentMethod refundMethod,
+            String provider,
+            String providerPaymentId
+    ) {}
 
     @Scheduled(fixedRate = 60000)
     public void releaseExpiredLocks() {
@@ -849,9 +1330,34 @@ public class BookingService {
         return ReservationHoldService.sha256Hex(canonical);
     }
 
+    private String computeCancelFingerprint(String pnr, List<Long> passengerIds) {
+        String pax = (passengerIds == null || passengerIds.isEmpty())
+                ? "ALL"
+                : passengerIds.stream().sorted().map(String::valueOf).collect(Collectors.joining(","));
+        return ReservationHoldService.sha256Hex("CANCEL|" + pnr + "|" + pax);
+    }
+
+    private BookingDto.CancelBookingResponse resolveIdempotentCancelReplay(
+            BookingIdempotencyRecord record, String fingerprint) {
+        if (!Objects.equals(record.getRequestFingerprint(), fingerprint)) {
+            throw new ConflictException("Idempotency-Key already used with a different cancellation payload");
+        }
+        try {
+            return objectMapper.readValue(record.getResponseBody(), BookingDto.CancelBookingResponse.class);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("Corrupted idempotency cancel response payload", e);
+        }
+    }
+
     private BookingDto.BookingResponse resolveIdempotentBookingReplay(BookingIdempotencyRecord record, String fingerprint) {
         if (!Objects.equals(record.getRequestFingerprint(), fingerprint)) {
             throw new ConflictException("Idempotency-Key already used with a different booking payload");
+        }
+        if (record.getResourceId() != null) {
+            Optional<Booking> liveBooking = bookingRepository.findByPnr(record.getResourceId());
+            if (liveBooking.isPresent()) {
+                return toBookingResponse(liveBooking.get());
+            }
         }
         try {
             return objectMapper.readValue(record.getResponseBody(), BookingDto.BookingResponse.class);
@@ -868,19 +1374,32 @@ public class BookingService {
         }
     }
 
-    private BookingDto.BookingResponse mapBookingToResponse(Booking b, String depTime, String arrTime, Payment payment) {
-        List<BookingDto.PassengerResponse> passengerResponses = b.getPassengers().stream().map(p ->
-                BookingDto.PassengerResponse.builder()
-                        .id(p.getId())
-                        .name(p.getName())
-                        .age(p.getAge())
-                        .gender(p.getGender())
-                        .seatPreference(p.getSeatPreference())
-                        .coachNumber(p.getAllocatedCoach())
-                        .seatNumber(p.getAllocatedSeatNumber())
-                        .seatType(p.getAllocatedSeatType())
-                        .build()
-        ).collect(Collectors.toList());
+    private BookingDto.PassengerResponse toPassengerResponse(Passenger p) {
+        return BookingDto.PassengerResponse.builder()
+                .id(p.getId())
+                .name(p.getName())
+                .age(p.getAge())
+                .gender(p.getGender())
+                .seatPreference(p.getSeatPreference())
+                .coachNumber(p.getAllocatedCoach())
+                .seatNumber(p.getAllocatedSeatNumber())
+                .seatType(p.getAllocatedSeatType())
+                .status(p.getStatus() != null ? p.getStatus() : BookingStatus.CONFIRMED)
+                .cancelledAt(p.getCancelledAt())
+                .refundId(p.getRefundId())
+                .build();
+    }
+
+    private BookingDto.BookingResponse mapBookingToResponse(
+            Booking b,
+            String depTime,
+            String arrTime,
+            Payment payment,
+            PaymentOrder latestOrder,
+            List<Refund> refunds) {
+        List<BookingDto.PassengerResponse> passengerResponses = b.getPassengers().stream()
+                .map(this::toPassengerResponse)
+                .collect(Collectors.toList());
 
         BookingDto.PaymentSummary paymentSummary = payment != null ?
                 BookingDto.PaymentSummary.builder()
@@ -890,6 +1409,46 @@ public class BookingService {
                         .amount(payment.getAmount())
                         .createdAt(payment.getCreatedAt())
                         .build() : null;
+
+        PaymentDto.PaymentOrderResponse orderResponse = latestOrder != null ?
+                PaymentDto.PaymentOrderResponse.builder()
+                        .orderId(latestOrder.getOrderId())
+                        .pnr(b.getPnr())
+                        .holdId(latestOrder.getHoldId())
+                        .provider(latestOrder.getProvider())
+                        .providerOrderId(latestOrder.getProviderOrderId())
+                        .providerPaymentId(latestOrder.getProviderPaymentId())
+                        .checkoutMode("MOCK".equalsIgnoreCase(latestOrder.getProvider()) ? "SANDBOX_SIMULATED" : "RAZORPAY_HOSTED")
+                        .amountMinor(latestOrder.getAmountMinor())
+                        .amount(FareService.minorToMajorDouble(latestOrder.getAmountMinor()))
+                        .currency(latestOrder.getCurrency())
+                        .paymentMethod(latestOrder.getPaymentMethod())
+                        .status(latestOrder.getStatus())
+                        .bookingStatus(b.getStatus())
+                        .expiresAt(latestOrder.getExpiresAt())
+                        .capturedAt(latestOrder.getCapturedAt())
+                        .failureReason(latestOrder.getFailureReason())
+                        .build() : null;
+
+        List<PaymentDto.RefundRecordResponse> refundResponses = refunds == null ? List.of() :
+                refunds.stream().map(r -> PaymentDto.RefundRecordResponse.builder()
+                        .refundId(r.getRefundId())
+                        .pnr(b.getPnr())
+                        .amountMinor(r.getAmountMinor())
+                        .amount(FareService.minorToMajorDouble(r.getAmountMinor()))
+                        .feeMinor(r.getFeeMinor())
+                        .fee(FareService.minorToMajorDouble(r.getFeeMinor()))
+                        .currency(r.getCurrency())
+                        .paymentMethod(r.getPaymentMethod())
+                        .provider(r.getProvider())
+                        .providerRefundId(r.getProviderRefundId())
+                        .status(r.getStatus())
+                        .policyVersion(r.getPolicyVersion())
+                        .reason(r.getReason())
+                        .failureReason(r.getFailureReason())
+                        .createdAt(r.getCreatedAt())
+                        .completedAt(r.getCompletedAt())
+                        .build()).toList();
 
         String trainNumber = b.getSnapshotTrainNumber() != null ? b.getSnapshotTrainNumber() : b.getTrainSchedule().getTrain().getTrainNumber();
         String trainName = b.getSnapshotTrainName() != null ? b.getSnapshotTrainName() : b.getTrainSchedule().getTrain().getTrainName();
@@ -938,6 +1497,8 @@ public class BookingService {
                 .cancelledAt(b.getCancelledAt())
                 .passengers(passengerResponses)
                 .payment(paymentSummary)
+                .paymentOrder(orderResponse)
+                .refunds(refundResponses)
                 .build();
     }
 

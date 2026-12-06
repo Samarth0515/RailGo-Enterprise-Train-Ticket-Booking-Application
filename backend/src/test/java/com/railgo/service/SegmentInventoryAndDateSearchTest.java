@@ -92,6 +92,10 @@ class SegmentInventoryAndDateSearchTest {
     @Autowired private BookingAuditEventRepository bookingAuditEventRepository;
     @Autowired private NotificationOutboxRepository notificationOutboxRepository;
     @Autowired private PaymentRepository paymentRepository;
+    @Autowired private PaymentOrderRepository paymentOrderRepository;
+    @Autowired private PaymentProviderEventRepository paymentProviderEventRepository;
+    @Autowired private RefundRepository refundRepository;
+    @Autowired private AdminReconciliationExceptionRepository adminReconciliationExceptionRepository;
     @Autowired private NotificationRepository notificationRepository;
     @Autowired private RefreshSessionRepository refreshSessionRepository;
     @Autowired private AdminAuditLogRepository adminAuditLogRepository;
@@ -117,6 +121,10 @@ class SegmentInventoryAndDateSearchTest {
         refreshSessionRepository.deleteAll();
         notificationOutboxRepository.deleteAll();
         notificationRepository.deleteAll();
+        adminReconciliationExceptionRepository.deleteAll();
+        refundRepository.deleteAll();
+        paymentProviderEventRepository.deleteAll();
+        paymentOrderRepository.deleteAll();
         paymentRepository.deleteAll();
         bookingAuditEventRepository.deleteAll();
         bookingIdempotencyRecordRepository.deleteAll();
@@ -215,10 +223,16 @@ class SegmentInventoryAndDateSearchTest {
                         ))))
                 .andExpect(status().isOk())
                 .andReturn();
-        String pnrAB = objectMapper.readTree(bookAB.getResponse().getContentAsString()).get("pnr").asText();
+        JsonNode bookAbJson = objectMapper.readTree(bookAB.getResponse().getContentAsString());
+        String pnrAB = bookAbJson.get("pnr").asText();
+        mockMvc.perform(post("/api/payments/sandbox/orders/" + bookAbJson.get("paymentOrder").get("orderId").asText() + "/simulate")
+                        .header("Authorization", "Bearer " + userAToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"outcome\":\"CAPTURED\"}"))
+                .andExpect(status().isOk());
 
         // User B books Seat 2 on ST -> NDLS (legs 2, 3: stops [2, 4))
-        mockMvc.perform(post("/api/bookings")
+        MvcResult bookB2 = mockMvc.perform(post("/api/bookings")
                         .header("Authorization", "Bearer " + userBToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
@@ -230,6 +244,13 @@ class SegmentInventoryAndDateSearchTest {
                                 "paymentMethod", "CARD",
                                 "paymentReference", "SYNTH-SEG2"
                         ))))
+                .andExpect(status().isOk())
+                .andReturn();
+        String b2OrderId = objectMapper.readTree(bookB2.getResponse().getContentAsString()).get("paymentOrder").get("orderId").asText();
+        mockMvc.perform(post("/api/payments/sandbox/orders/" + b2OrderId + "/simulate")
+                        .header("Authorization", "Bearer " + userBToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"outcome\":\"CAPTURED\"}"))
                 .andExpect(status().isOk());
 
         // Crucial check: On BCT -> NDLS (legs 1..3):
@@ -278,7 +299,7 @@ class SegmentInventoryAndDateSearchTest {
                 .andExpect(status().isConflict());
 
         // Disjoint booking succeeds: User B books the SAME Seat 1 on ST -> KOTA (leg 2)
-        mockMvc.perform(post("/api/bookings")
+        MvcResult bookShared = mockMvc.perform(post("/api/bookings")
                         .header("Authorization", "Bearer " + userBToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
@@ -290,6 +311,13 @@ class SegmentInventoryAndDateSearchTest {
                                 "paymentMethod", "UPI",
                                 "paymentReference", "SYNTH-SHARED"
                         ))))
+                .andExpect(status().isOk())
+                .andReturn();
+        String sharedOrderId = objectMapper.readTree(bookShared.getResponse().getContentAsString()).get("paymentOrder").get("orderId").asText();
+        mockMvc.perform(post("/api/payments/sandbox/orders/" + sharedOrderId + "/simulate")
+                        .header("Authorization", "Bearer " + userBToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"outcome\":\"CAPTURED\"}"))
                 .andExpect(status().isOk());
 
         // User A cancels BCT -> ST: ONLY leg 1 is released; ST -> KOTA remains BOOKED on Seat 1!

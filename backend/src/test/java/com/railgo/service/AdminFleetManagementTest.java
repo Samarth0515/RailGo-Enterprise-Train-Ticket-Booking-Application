@@ -61,6 +61,10 @@ class AdminFleetManagementTest {
     @Autowired private BookingAuditEventRepository bookingAuditEventRepository;
     @Autowired private NotificationOutboxRepository notificationOutboxRepository;
     @Autowired private PaymentRepository paymentRepository;
+    @Autowired private PaymentOrderRepository paymentOrderRepository;
+    @Autowired private PaymentProviderEventRepository paymentProviderEventRepository;
+    @Autowired private RefundRepository refundRepository;
+    @Autowired private AdminReconciliationExceptionRepository adminReconciliationExceptionRepository;
     @Autowired private NotificationRepository notificationRepository;
     @Autowired private RefreshSessionRepository refreshSessionRepository;
     @Autowired private AdminAuditLogRepository adminAuditLogRepository;
@@ -78,6 +82,10 @@ class AdminFleetManagementTest {
         refreshSessionRepository.deleteAll();
         notificationOutboxRepository.deleteAll();
         notificationRepository.deleteAll();
+        adminReconciliationExceptionRepository.deleteAll();
+        refundRepository.deleteAll();
+        paymentProviderEventRepository.deleteAll();
+        paymentOrderRepository.deleteAll();
         paymentRepository.deleteAll();
         bookingAuditEventRepository.deleteAll();
         bookingIdempotencyRecordRepository.deleteAll();
@@ -358,7 +366,16 @@ class AdminFleetManagementTest {
                         ))))
                 .andExpect(status().isOk())
                 .andReturn();
-        String pnr = objectMapper.readTree(bookRes.getResponse().getContentAsString()).get("pnr").asText();
+        JsonNode bookJson = objectMapper.readTree(bookRes.getResponse().getContentAsString());
+        String pnr = bookJson.get("pnr").asText();
+        String orderId = bookJson.get("paymentOrder").get("orderId").asText();
+
+        mockMvc.perform(post("/api/payments/sandbox/orders/" + orderId + "/simulate")
+                        .header("Authorization", "Bearer " + passengerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"outcome\":\"CAPTURED\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.bookingStatus").value("CONFIRMED"));
 
         // Destructive route/coach replacement blocked once bookings exist
         mockMvc.perform(put("/api/admin/trains/" + trainId + "/route")

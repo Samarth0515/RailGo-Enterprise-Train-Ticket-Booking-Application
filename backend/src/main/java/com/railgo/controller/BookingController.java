@@ -93,20 +93,36 @@ public class BookingController {
         return ResponseEntity.ok(bookingService.getUserBookings(userDetails.getId()));
     }
 
+    @GetMapping("/{pnr}/cancel-preview")
+    @Operation(summary = "Preview authoritative server-side cancellation eligibility, cutoff, fee, and refund amount")
+    public ResponseEntity<BookingDto.CancellationPreviewResponse> previewCancellation(
+            @PathVariable String pnr,
+            @RequestParam(value = "passengerIds", required = false) List<Long> passengerIds,
+            @AuthenticationPrincipal CustomUserDetails userDetails) {
+        return ResponseEntity.ok(bookingService.previewCancellation(pnr, passengerIds, userDetails.getId()));
+    }
+
     @PostMapping("/{pnr}/cancel")
-    @Operation(summary = "Cancel an owned booking and calculate refund")
+    @Operation(summary = "Cancel full booking or selected passengers inside policy cutoff and initiate refund")
     public ResponseEntity<BookingDto.CancelBookingResponse> cancelBooking(
             @PathVariable String pnr,
+            @RequestBody(required = false) BookingDto.CancelBookingRequest request,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
             @AuthenticationPrincipal CustomUserDetails userDetails) {
-        return ResponseEntity.ok(bookingService.cancelUserBooking(pnr, userDetails.getId()));
+        return ResponseEntity.ok(bookingService.cancelUserBooking(pnr, request, idempotencyKey, userDetails.getId()));
     }
 
     @GetMapping("/{pnr}/ticket-pdf")
-    @Operation(summary = "Download official E-Ticket reservation slip in PDF format for owned booking")
+    @Operation(summary = "Download official E-Ticket reservation slip in PDF format for confirmed owned booking")
     public ResponseEntity<byte[]> downloadTicketPdf(
             @PathVariable String pnr,
             @AuthenticationPrincipal CustomUserDetails userDetails) {
         BookingDto.BookingResponse booking = bookingService.getUserBookingByPnr(pnr, userDetails.getId());
+        if (booking.getStatus() == com.railgo.entity.BookingStatus.PENDING
+                || booking.getStatus() == com.railgo.entity.BookingStatus.EXPIRED) {
+            throw new com.railgo.exception.BadRequestException(
+                    "E-Ticket PDF is only available after payment confirmation (current status: " + booking.getStatus() + ")");
+        }
         byte[] pdfBytes = pdfTicketService.generateTicketPdf(booking);
 
         HttpHeaders headers = new HttpHeaders();

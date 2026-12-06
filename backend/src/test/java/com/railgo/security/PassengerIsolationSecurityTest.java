@@ -65,6 +65,10 @@ class PassengerIsolationSecurityTest {
     @Autowired private BookingAuditEventRepository bookingAuditEventRepository;
     @Autowired private NotificationOutboxRepository notificationOutboxRepository;
     @Autowired private PaymentRepository paymentRepository;
+    @Autowired private PaymentOrderRepository paymentOrderRepository;
+    @Autowired private PaymentProviderEventRepository paymentProviderEventRepository;
+    @Autowired private RefundRepository refundRepository;
+    @Autowired private AdminReconciliationExceptionRepository adminReconciliationExceptionRepository;
     @Autowired private NotificationRepository notificationRepository;
     @Autowired private RefreshSessionRepository refreshSessionRepository;
     @Autowired private PasswordEncoder passwordEncoder;
@@ -80,6 +84,10 @@ class PassengerIsolationSecurityTest {
         refreshSessionRepository.deleteAll();
         notificationOutboxRepository.deleteAll();
         notificationRepository.deleteAll();
+        adminReconciliationExceptionRepository.deleteAll();
+        refundRepository.deleteAll();
+        paymentProviderEventRepository.deleteAll();
+        paymentOrderRepository.deleteAll();
         paymentRepository.deleteAll();
         bookingAuditEventRepository.deleteAll();
         bookingIdempotencyRecordRepository.deleteAll();
@@ -179,8 +187,20 @@ class PassengerIsolationSecurityTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(payload))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("PENDING"))
                 .andReturn();
-        return objectMapper.readTree(res.getResponse().getContentAsString()).get("pnr").asText();
+        com.fasterxml.jackson.databind.JsonNode root = objectMapper.readTree(res.getResponse().getContentAsString());
+        String pnr = root.get("pnr").asText();
+        String orderId = root.get("paymentOrder").get("orderId").asText();
+
+        mockMvc.perform(post("/api/payments/sandbox/orders/" + orderId + "/simulate")
+                        .header("Authorization", "Bearer " + session.accessToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"outcome\":\"CAPTURED\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.bookingStatus").value("CONFIRMED"));
+
+        return pnr;
     }
 
     @Test
@@ -222,10 +242,10 @@ class PassengerIsolationSecurityTest {
                         .header("Authorization", "Bearer " + userB.accessToken()))
                 .andExpect(status().isNotFound());
 
-        mockMvc.perform(post("/api/payments/mock-process")
+        mockMvc.perform(post("/api/payments/orders")
                         .header("Authorization", "Bearer " + userB.accessToken())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"pnr\":\"" + pnrA + "\",\"paymentMethod\":\"UPI\",\"amount\":1.0}"))
+                        .content("{\"pnr\":\"" + pnrA + "\",\"paymentMethod\":\"UPI\"}"))
                 .andExpect(status().isNotFound());
 
         Long notifIdA = notificationRepository.findAll().get(0).getId();

@@ -2,19 +2,59 @@ import React, { useState, useEffect } from 'react';
 import { adminService } from '../../services/adminService';
 import { AdminLayout } from '../../components/layout/AdminLayout';
 import { Badge } from '../../components/common/Badge';
-import { Download, Search } from 'lucide-react';
+import { Button } from '../../components/common/Button';
+import { Download, Search, AlertTriangle, RefreshCw, CheckCircle2 } from 'lucide-react';
 
 export const AdminBookingsPage = () => {
   const [bookings, setBookings] = useState([]);
+  const [exceptions, setExceptions] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [actionBusyId, setActionBusyId] = useState(null);
+
+  const loadAll = async () => {
+    setLoading(true);
+    try {
+      const [bData, eData] = await Promise.all([
+        adminService.getAllBookings(),
+        adminService.getPaymentExceptions().catch(() => []),
+      ]);
+      setBookings(bData || []);
+      setExceptions(eData || []);
+    } catch (err) {
+      console.error('Failed to load admin bookings:', err);
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
-    adminService.getAllBookings()
-      .then((data) => setBookings(data || []))
-      .catch((err) => console.error('Failed to load bookings:', err))
-      .finally(() => setLoading(false));
+    loadAll();
   }, []);
+
+  const handleRetryRefund = async (refundId) => {
+    setActionBusyId(refundId);
+    try {
+      await adminService.retryFailedRefund(refundId);
+      await loadAll();
+    } catch (err) {
+      alert(err.response?.data?.message || 'Refund retry failed.');
+    } finally {
+      setActionBusyId(null);
+    }
+  };
+
+  const handleResolveException = async (exId) => {
+    setActionBusyId(`ex-${exId}`);
+    try {
+      await adminService.resolvePaymentException(exId);
+      await loadAll();
+    } catch (err) {
+      alert(err.response?.data?.message || 'Failed to mark exception resolved.');
+    } finally {
+      setActionBusyId(null);
+    }
+  };
 
   const handleDownloadPdf = async (pnr) => {
     try {
@@ -120,6 +160,78 @@ export const AdminBookingsPage = () => {
             </div>
           )}
         </div>
+
+        {exceptions.length > 0 && (
+          <div className="bg-white rounded-3xl border border-amber-200 shadow-subtle p-6 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-amber-800 font-bold text-sm">
+                <AlertTriangle className="w-4 h-4 text-amber-600" />
+                <span>Payment &amp; Refund Reconciliation Exceptions</span>
+              </div>
+              <span className="text-xs font-semibold text-slate-500">
+                {exceptions.filter((e) => e.status === 'OPEN').length} open
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 text-slate-500 uppercase font-bold border-b border-slate-100">
+                  <tr>
+                    <th className="p-3">Type</th>
+                    <th className="p-3">PNR / Ref</th>
+                    <th className="p-3">Amount</th>
+                    <th className="p-3">Details</th>
+                    <th className="p-3">Status</th>
+                    <th className="p-3 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {exceptions.map((ex) => (
+                    <tr key={ex.id}>
+                      <td className="p-3 font-bold text-slate-800">{ex.exceptionType}</td>
+                      <td className="p-3 font-mono text-slate-700">
+                        {ex.pnr || '-'}
+                        {ex.refundId && <div className="text-[11px] text-slate-500">{ex.refundId}</div>}
+                      </td>
+                      <td className="p-3 font-bold">₹{Math.round(ex.amount || 0)}</td>
+                      <td className="p-3 text-slate-600 max-w-md">{ex.details}</td>
+                      <td className="p-3">
+                        <Badge variant={ex.status === 'RESOLVED' ? 'success' : 'warning'} size="sm">
+                          {ex.status}
+                        </Badge>
+                      </td>
+                      <td className="p-3 text-right space-x-2">
+                        {ex.refundId && ex.status === 'OPEN' && (
+                          <Button
+                            onClick={() => handleRetryRefund(ex.refundId)}
+                            loading={actionBusyId === ex.refundId}
+                            variant="outline"
+                            size="sm"
+                            icon={RefreshCw}
+                            className="rounded-xl"
+                          >
+                            Retry Refund
+                          </Button>
+                        )}
+                        {ex.status === 'OPEN' && (
+                          <Button
+                            onClick={() => handleResolveException(ex.id)}
+                            loading={actionBusyId === `ex-${ex.id}`}
+                            variant="ghost"
+                            size="sm"
+                            icon={CheckCircle2}
+                            className="rounded-xl"
+                          >
+                            Resolve
+                          </Button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
       </div>
     </AdminLayout>
   );

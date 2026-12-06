@@ -3,8 +3,10 @@ package com.railgo.controller;
 import com.railgo.dto.AdminDto;
 import com.railgo.dto.AdminTrainDto;
 import com.railgo.dto.BookingDto;
+import com.railgo.dto.PaymentDto;
 import com.railgo.dto.StationDto;
 import com.railgo.dto.UserDto;
+import com.railgo.entity.ReconciliationStatus;
 import com.railgo.entity.TrainStatus;
 import com.railgo.entity.User;
 import com.railgo.repository.UserRepository;
@@ -40,6 +42,7 @@ public class AdminController {
     private final AdminFleetService adminFleetService;
     private final StationService stationService;
     private final BookingService bookingService;
+    private final PaymentLifecycleService paymentLifecycleService;
     private final PdfTicketService pdfTicketService;
     private final UserRepository userRepository;
 
@@ -226,5 +229,36 @@ public class AdminController {
                         .build()
         ).collect(Collectors.toList());
         return ResponseEntity.ok(responses);
+    }
+
+    @GetMapping("/payments/exceptions")
+    @Operation(summary = "List payment & refund reconciliation exceptions for admin review")
+    public ResponseEntity<List<PaymentDto.ReconciliationExceptionResponse>> listReconciliationExceptions(
+            @RequestParam(value = "status", required = false) ReconciliationStatus status) {
+        return ResponseEntity.ok(paymentLifecycleService.listReconciliationExceptions(status));
+    }
+
+    @PostMapping("/payments/exceptions/{id}/resolve")
+    @Operation(summary = "Mark an admin reconciliation exception as RESOLVED")
+    public ResponseEntity<PaymentDto.ReconciliationExceptionResponse> resolveReconciliationException(
+            @PathVariable Long id,
+            @AuthenticationPrincipal CustomUserDetails adminUser) {
+        return ResponseEntity.ok(paymentLifecycleService.resolveReconciliationException(id, adminUser.getId()));
+    }
+
+    @PostMapping("/payments/refunds/{refundId}/retry")
+    @Operation(summary = "Retry a FAILED refund against the payment gateway")
+    public ResponseEntity<PaymentDto.RefundRecordResponse> retryFailedRefund(
+            @PathVariable String refundId,
+            @AuthenticationPrincipal CustomUserDetails adminUser) {
+        return ResponseEntity.ok(paymentLifecycleService.retryFailedRefund(refundId, adminUser.getId()));
+    }
+
+    @PostMapping("/payments/orders/{orderId}/reconcile")
+    @Operation(summary = "Reconcile a payment order directly against the payment provider")
+    public ResponseEntity<PaymentDto.PaymentOrderResponse> reconcileOrderAsAdmin(
+            @PathVariable String orderId,
+            @AuthenticationPrincipal CustomUserDetails adminUser) {
+        return ResponseEntity.ok(paymentLifecycleService.reconcileOrder(orderId, adminUser.getId(), true));
     }
 }

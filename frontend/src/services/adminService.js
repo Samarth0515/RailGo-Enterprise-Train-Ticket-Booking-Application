@@ -103,4 +103,25 @@ export const adminService = {
     const res = await api.get('/admin/users');
     return res.data;
   },
+
+  async getPaymentExceptions(status = null) {
+    const params = status ? { status } : {};
+    const res = await api.get('/admin/payments/exceptions', { params });
+    return res.data;
+  },
+
+  async resolvePaymentException(id) {
+    const res = await api.post(`/admin/payments/exceptions/${id}/resolve`);
+    return res.data;
+  },
+
+  async retryFailedRefund(refundId) {
+    const res = await api.post(`/admin/payments/refunds/${encodeURIComponent(refundId)}/retry`);
+    return res.data;
+  },
+
+  async reconcileOrder(orderId) {
+    const res = await api.post(`/admin/payments/orders/${encodeURIComponent(orderId)}/reconcile`);
+    return res.data;
+  },
 };

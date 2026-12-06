@@ -89,6 +89,8 @@ public class SecurityConfig {
                     if (swaggerEnabled) {
                         auth.requestMatchers("/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll();
                     }
+                    // Payment webhooks authenticate via provider HMAC signature over raw body bytes
+                    auth.requestMatchers(HttpMethod.POST, "/api/payments/webhook/**").permitAll();
                     // Admin endpoints
                     auth.requestMatchers("/api/admin/**").hasRole("ADMIN");
                     auth.requestMatchers(HttpMethod.POST, "/api/stations/**").hasRole("ADMIN");

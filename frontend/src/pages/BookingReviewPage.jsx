@@ -19,6 +19,8 @@ export const BookingReviewPage = () => {
   const [errorMessage, setErrorMessage] = useState('');
   const [holdStatus, setHoldStatus] = useState('ACTIVE');
   const [releasingHold, setReleasingHold] = useState(false);
+  const [selectedPaymentMethod, setSelectedPaymentMethod] = useState('UPI');
+  const [pendingBooking, setPendingBooking] = useState(null);
 
   useEffect(() => {
     if (!bookingState.scheduleId || !bookingState.passengers?.length) {
@@ -65,8 +67,12 @@ export const BookingReviewPage = () => {
     }
   };
 
-  const handlePaymentSuccess = async (paymentData) => {
-    setShowPaymentModal(false);
+  const handleContinueToPayment = async () => {
+    if (pendingBooking && pendingBooking.status === 'PENDING' && pendingBooking.paymentOrder) {
+      setShowPaymentModal(true);
+      return;
+    }
+
     setSubmitting(true);
     setErrorMessage('');
 
@@ -76,6 +82,9 @@ export const BookingReviewPage = () => {
           ? `book-${crypto.randomUUID()}`
           : `book-${Date.now()}-${Math.random().toString(36).slice(2)}`
       );
+      if (!bookingState.bookingIdempotencyKey) {
+        updateBookingState({ bookingIdempotencyKey: idempotencyKey });
+      }
 
       const payload = {
         scheduleId: bookingState.scheduleId,
@@ -93,18 +102,28 @@ export const BookingReviewPage = () => {
           coachNumber: p.coachNumber,
           seatNumber: p.seatNumber,
         })),
-        paymentMethod: paymentData.paymentMethod,
-        paymentReference: paymentData.paymentReference,
+        paymentMethod: selectedPaymentMethod,
       };
 
       const response = await bookingService.createBooking(payload, idempotencyKey);
+      if (response.holdId && !bookingState.holdId) {
+        updateBookingState({
+          holdId: response.holdId,
+          holdExpiresAt: response.paymentOrder?.expiresAt || bookingState.holdExpiresAt,
+        });
+      }
 
-      // Successfully confirmed booking - clear booking session so new bookings start with 0 seats
-      clearBooking();
-      navigate(`/booking/confirmation/${response.pnr}`, { state: { booking: response } });
+      if (response.status === 'CONFIRMED') {
+        clearBooking();
+        navigate(`/booking/confirmation/${response.pnr}`, { state: { booking: response } });
+        return;
+      }
+
+      setPendingBooking(response);
+      setShowPaymentModal(true);
     } catch (err) {
-      console.error('Booking submission error:', err);
-      const msg = err.response?.data?.message || 'Booking transaction failed. The selected hold may have expired or been taken.';
+      console.error('Booking initiation error:', err);
+      const msg = err.response?.data?.message || 'Unable to initiate booking order. The hold may have expired or seats changed.';
       setErrorMessage(msg);
       if (msg.toLowerCase().includes('expired') || msg.toLowerCase().includes('released')) {
         setHoldStatus('EXPIRED');
@@ -112,6 +131,28 @@ export const BookingReviewPage = () => {
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handlePaymentConfirmed = async () => {
+    setShowPaymentModal(false);
+    if (!pendingBooking?.pnr) return;
+    try {
+      const confirmed = await bookingService.getBookingByPnr(pendingBooking.pnr);
+      clearBooking();
+      navigate(`/booking/confirmation/${confirmed.pnr}`, { state: { booking: confirmed } });
+    } catch {
+      clearBooking();
+      navigate(`/booking/confirmation/${pendingBooking.pnr}`);
+    }
+  };
+
+  const [lastOrderFailed, setLastOrderFailed] = useState(false);
+
+  const handlePaymentFailed = () => {
+    setLastOrderFailed(true);
+    setHoldStatus('EXPIRED');
+    updateBookingState({ bookingIdempotencyKey: null });
+    setErrorMessage('Payment failed at gateway and the seat hold was released. Please reselect seats to try again.');
   };
 
   return (
@@ -223,7 +264,7 @@ export const BookingReviewPage = () => {
             <div className="p-4 rounded-2xl bg-amber-50/70 border border-amber-200/80 text-xs text-amber-800 space-y-1">
               <p className="font-bold">Indian Railways Cancellation & Refund Guarantee</p>
               <p className="text-amber-700 leading-relaxed">
-                Tickets cancelled before chart preparation are eligible for instant automated refund deduction (₹{bookingState.coachType === 'FIRST_AC' ? '240' : bookingState.coachType === 'TWO_TIER_AC' ? '200' : '180'} per ticket).
+                Confirmed bookings cancelled outside the cutoff window receive automated refund calculation (exact fee and cutoff previewed before confirming cancellation).
               </p>
             </div>
           </div>
@@ -254,8 +295,35 @@ export const BookingReviewPage = () => {
               </div>
             </div>
 
+            {/* Payment Method Selector */}
+            <div className="space-y-2 pt-2 border-t border-slate-100">
+              <span className="text-xs font-bold text-slate-600 block">Payment Method</span>
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                {[
+                  { id: 'UPI', label: 'UPI / QR' },
+                  { id: 'CARD', label: 'Debit / Credit' },
+                  { id: 'NET_BANKING', label: 'Net Banking' },
+                  { id: 'WALLET', label: 'Wallet' },
+                ].map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    disabled={Boolean(pendingBooking)}
+                    onClick={() => setSelectedPaymentMethod(m.id)}
+                    className={`px-3 py-2 rounded-xl border font-bold transition-all ${
+                      selectedPaymentMethod === m.id
+                        ? 'border-blue-600 bg-blue-50 text-blue-800'
+                        : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <Button
-              onClick={() => setShowPaymentModal(true)}
+              onClick={handleContinueToPayment}
               loading={submitting}
               disabled={isHoldExpired}
               variant="primary"
@@ -263,7 +331,13 @@ export const BookingReviewPage = () => {
               fullWidth
               className="rounded-2xl shadow-md text-base"
             >
-              <span>{isHoldExpired ? 'Hold Expired — Reselect Seats' : 'Continue to Payment'}</span>
+              <span>
+                {isHoldExpired
+                  ? 'Hold Expired — Reselect Seats'
+                  : pendingBooking?.status === 'PENDING'
+                    ? 'Resume Payment Verification'
+                    : 'Continue to Payment'}
+              </span>
               {!isHoldExpired && <ArrowRight className="w-4 h-4 ml-1.5" />}
             </Button>
 
@@ -275,12 +349,20 @@ export const BookingReviewPage = () => {
         </div>
       </div>
 
-      {/* Mock Payment Gateway Modal */}
+      {/* Verified Sandbox Payment Gateway Modal */}
       <MockPaymentModal
         isOpen={showPaymentModal}
-        onClose={() => setShowPaymentModal(false)}
-        amount={bookingState.totalAmount}
-        onPaymentSuccess={handlePaymentSuccess}
+        onClose={() => {
+          setShowPaymentModal(false);
+          if (lastOrderFailed) {
+            setPendingBooking(null);
+            setLastOrderFailed(false);
+          }
+        }}
+        pendingBooking={pendingBooking}
+        onConfirmed={handlePaymentConfirmed}
+        onFailed={handlePaymentFailed}
+        onPendingUpdated={(updated) => setPendingBooking((prev) => prev ? { ...prev, paymentOrder: updated } : prev)}
       />
     </div>
   );
