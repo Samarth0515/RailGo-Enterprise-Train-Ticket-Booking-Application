@@ -1,7 +1,8 @@
 package com.railgo.entity;
 
 public enum BookingStatus {
+    PENDING,
     CONFIRMED,
-    CANCELLED,
-    PENDING
+    EXPIRED,
+    CANCELLED
 }

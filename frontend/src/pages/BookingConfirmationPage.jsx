@@ -5,7 +5,7 @@ import { useBooking } from '../context/BookingContext';
 import { useAuth } from '../context/AuthContext';
 import { Button } from '../components/common/Button';
 import { BookingStepIndicator } from '../components/booking/BookingStepIndicator';
-import { CheckCircle2, Download, ArrowRight, Printer, QrCode } from 'lucide-react';
+import { CheckCircle2, Download, ArrowRight, Printer, QrCode, Clock, XCircle, RefreshCw, AlertTriangle } from 'lucide-react';
 import confetti from 'canvas-confetti';
 
 export const BookingConfirmationPage = () => {
@@ -18,13 +18,14 @@ export const BookingConfirmationPage = () => {
   const [booking, setBooking] = useState(location.state?.booking || null);
   const [loading, setLoading] = useState(!location.state?.booking);
   const [downloading, setDownloading] = useState(false);
+  const [reconciling, setReconciling] = useState(false);
 
   useEffect(() => {
     clearBooking();
   }, []);
 
   useEffect(() => {
-    if (booking?.pnr === pnr) {
+    if (booking?.pnr === pnr && booking?.status === 'CONFIRMED') {
       try {
         confetti({
           particleCount: 80,
@@ -35,7 +36,7 @@ export const BookingConfirmationPage = () => {
         // ignore
       }
     }
-  }, [booking?.pnr, pnr]);
+  }, [booking?.pnr, booking?.status, pnr]);
 
   useEffect(() => {
     if (!currentUserId || !pnr) {
@@ -80,9 +81,23 @@ export const BookingConfirmationPage = () => {
     try {
       await bookingService.downloadTicketPdf(booking.pnr);
     } catch (err) {
-      alert('Could not download PDF at this time.');
+      alert(err.response?.data?.message || 'Could not download PDF at this time.');
     } finally {
       setDownloading(false);
+    }
+  };
+
+  const handleReconcileOrder = async () => {
+    if (!booking?.paymentOrder?.orderId) return;
+    setReconciling(true);
+    try {
+      await bookingService.reconcilePaymentOrder(booking.paymentOrder.orderId);
+      const fresh = await bookingService.getBookingByPnr(booking.pnr);
+      setBooking(fresh);
+    } catch (err) {
+      alert(err.response?.data?.message || 'Unable to verify payment status right now.');
+    } finally {
+      setReconciling(false);
     }
   };
 
@@ -108,16 +123,68 @@ export const BookingConfirmationPage = () => {
     <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-8">
       <BookingStepIndicator currentStep={5} />
 
-      {/* Celebratory Banner */}
-      <div className="text-center space-y-3">
-        <div className="w-16 h-16 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto shadow-sm animate-in zoom-in-75 duration-200">
-          <CheckCircle2 className="w-10 h-10" />
+      {/* Authoritative Status Banner */}
+      {booking.status === 'CONFIRMED' && (
+        <div className="text-center space-y-3">
+          <div className="w-16 h-16 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto shadow-sm animate-in zoom-in-75 duration-200">
+            <CheckCircle2 className="w-10 h-10" />
+          </div>
+          <h1 className="text-3xl font-black text-slate-900 tracking-tight">Booking Confirmed!</h1>
+          <p className="text-sm text-slate-500 max-w-md mx-auto">
+            Your payment was verified server-side and your reservation is officially confirmed.
+          </p>
         </div>
-        <h1 className="text-3xl font-black text-slate-900 tracking-tight">Booking Confirmed!</h1>
-        <p className="text-sm text-slate-500 max-w-md mx-auto">
-          Your reservation is officially confirmed by Indian Railways. We have sent an SMS and email with your ticket slip.
-        </p>
-      </div>
+      )}
+
+      {booking.status === 'PENDING' && (
+        <div className="text-center space-y-3">
+          <div className="w-16 h-16 rounded-full bg-amber-100 text-amber-600 flex items-center justify-center mx-auto shadow-sm">
+            <Clock className="w-10 h-10" />
+          </div>
+          <h1 className="text-3xl font-black text-slate-900 tracking-tight">Payment Pending Verification</h1>
+          <p className="text-sm text-slate-500 max-w-md mx-auto">
+            Your seats are temporarily held while awaiting verified gateway confirmation. Reconcile status below or retry from My Trips.
+          </p>
+          {booking.paymentOrder?.orderId && (
+            <div className="pt-1">
+              <Button
+                onClick={handleReconcileOrder}
+                loading={reconciling}
+                variant="outline"
+                size="sm"
+                icon={RefreshCw}
+                className="rounded-xl border-amber-300 text-amber-800 hover:bg-amber-50"
+              >
+                Reconcile Payment Status
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {booking.status === 'EXPIRED' && (
+        <div className="text-center space-y-3">
+          <div className="w-16 h-16 rounded-full bg-rose-100 text-rose-600 flex items-center justify-center mx-auto shadow-sm">
+            <AlertTriangle className="w-10 h-10" />
+          </div>
+          <h1 className="text-3xl font-black text-slate-900 tracking-tight">Reservation Expired</h1>
+          <p className="text-sm text-slate-500 max-w-md mx-auto">
+            Payment failed or was not captured before hold expiry. Any late capture is refunded automatically.
+          </p>
+        </div>
+      )}
+
+      {booking.status === 'CANCELLED' && (
+        <div className="text-center space-y-3">
+          <div className="w-16 h-16 rounded-full bg-slate-200 text-slate-700 flex items-center justify-center mx-auto shadow-sm">
+            <XCircle className="w-10 h-10" />
+          </div>
+          <h1 className="text-3xl font-black text-slate-900 tracking-tight">Booking Cancelled</h1>
+          <p className="text-sm text-slate-500 max-w-md mx-auto">
+            This booking was cancelled and seats were released. See refund status details below.
+          </p>
+        </div>
+      )}
 
       {/* Ticket Slip Card */}
       <div className="bg-white rounded-3xl border border-slate-200/90 shadow-elevated overflow-hidden">
@@ -133,7 +200,13 @@ export const BookingConfirmationPage = () => {
           </div>
 
           <div className="flex items-center gap-3">
-            <span className="bg-emerald-500 text-white text-xs font-black uppercase px-3 py-1.5 rounded-full shadow-xs">
+            <span className={`text-white text-xs font-black uppercase px-3 py-1.5 rounded-full shadow-xs ${
+              booking.status === 'CONFIRMED'
+                ? 'bg-emerald-500'
+                : booking.status === 'PENDING'
+                  ? 'bg-amber-500'
+                  : 'bg-rose-500'
+            }`}>
               {booking.status}
             </span>
             <div className="w-12 h-12 bg-white/10 rounded-xl flex items-center justify-center backdrop-blur-xs">
@@ -204,9 +277,18 @@ export const BookingConfirmationPage = () => {
                       <td className="p-3 text-slate-600">{p.age} yrs • {p.gender}</td>
                       <td className="p-3 font-extrabold text-blue-600">{p.coachNumber}</td>
                       <td className="p-3 text-right">
-                        <span className="bg-blue-50 text-blue-800 font-bold px-2 py-0.5 rounded-md">
+                        <span className={`font-bold px-2 py-0.5 rounded-md ${
+                          p.status === 'CANCELLED'
+                            ? 'bg-rose-50 text-rose-700 line-through'
+                            : 'bg-blue-50 text-blue-800'
+                        }`}>
                           Seat {p.seatNumber} ({p.seatType || 'Berth'})
                         </span>
+                        {p.status && p.status !== 'CONFIRMED' && (
+                          <span className="ml-2 text-[10px] font-black uppercase px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">
+                            {p.status}
+                          </span>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -215,16 +297,46 @@ export const BookingConfirmationPage = () => {
             </div>
           </div>
 
+          {/* Refund History (if any) */}
+          {booking.refunds?.length > 0 && (
+            <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2 text-xs">
+              <h4 className="font-bold uppercase tracking-wider text-slate-500">Refund Records</h4>
+              {booking.refunds.map((r) => (
+                <div key={r.refundId} className="flex flex-wrap items-center justify-between gap-2 bg-white px-3 py-2 rounded-xl border border-slate-100">
+                  <div>
+                    <strong className="font-mono text-slate-800">{r.refundId}</strong>
+                    <span className="text-slate-400 ml-2">via {r.paymentMethod}</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-bold text-slate-900">₹{Math.round(r.amount)} (Fee ₹{Math.round(r.fee)})</span>
+                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
+                      r.status === 'SUCCEEDED' ? 'bg-emerald-100 text-emerald-700'
+                        : r.status === 'FAILED' ? 'bg-rose-100 text-rose-700'
+                          : 'bg-amber-100 text-amber-700'
+                    }`}>
+                      {r.status}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
           {/* Fare Summary Total */}
           <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between text-xs gap-2">
             <div>
-              <span className="text-slate-400">Total Paid Amount:</span>
-              <strong className="text-slate-900 text-sm ml-1.5">₹{Math.round(booking.totalAmount)}</strong>
-              <span className="text-slate-400 ml-2">(Inclusive of GST & IRCTC charges)</span>
-            </div>
-            {booking.payment && (
               <span className="text-slate-400">
-                Txn ID: <strong className="font-mono text-slate-600">{booking.payment.transactionId}</strong>
+                {booking.status === 'PENDING' ? 'Payable Amount:' : 'Total Amount:'}
+              </span>
+              <strong className="text-slate-900 text-sm ml-1.5">₹{Math.round(booking.totalAmount)}</strong>
+              <span className="text-slate-400 ml-2">(Policy {booking.farePolicyVersion || '2026.1'})</span>
+            </div>
+            {(booking.paymentOrder || booking.payment) && (
+              <span className="text-slate-400">
+                Order/Txn:{' '}
+                <strong className="font-mono text-slate-600">
+                  {booking.payment?.transactionId || booking.paymentOrder?.orderId}
+                </strong>
               </span>
             )}
           </div>
@@ -233,25 +345,29 @@ export const BookingConfirmationPage = () => {
         {/* Action Buttons */}
         <div className="bg-slate-50 p-6 border-t border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-4">
           <div className="flex items-center gap-2 w-full sm:w-auto">
-            <Button
-              onClick={handleDownloadPdf}
-              loading={downloading}
-              variant="primary"
-              size="md"
-              icon={Download}
-              className="rounded-xl w-full sm:w-auto"
-            >
-              Download PDF Ticket
-            </Button>
-            <Button
-              onClick={() => window.print()}
-              variant="outline"
-              size="md"
-              icon={Printer}
-              className="rounded-xl hidden sm:inline-flex"
-            >
-              Print
-            </Button>
+            {(booking.status === 'CONFIRMED' || booking.status === 'CANCELLED') && (
+              <>
+                <Button
+                  onClick={handleDownloadPdf}
+                  loading={downloading}
+                  variant="primary"
+                  size="md"
+                  icon={Download}
+                  className="rounded-xl w-full sm:w-auto"
+                >
+                  Download PDF Ticket
+                </Button>
+                <Button
+                  onClick={() => window.print()}
+                  variant="outline"
+                  size="md"
+                  icon={Printer}
+                  className="rounded-xl hidden sm:inline-flex"
+                >
+                  Print
+                </Button>
+              </>
+            )}
           </div>
 
           <Link to="/my-bookings" className="w-full sm:w-auto">

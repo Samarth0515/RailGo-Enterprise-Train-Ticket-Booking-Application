@@ -99,6 +99,10 @@ class ReservationConcurrencyAndHoldsTest {
     @Autowired private NotificationOutboxRepository notificationOutboxRepository;
     @Autowired private BookingRepository bookingRepository;
     @Autowired private PaymentRepository paymentRepository;
+    @Autowired private PaymentOrderRepository paymentOrderRepository;
+    @Autowired private PaymentProviderEventRepository paymentProviderEventRepository;
+    @Autowired private RefundRepository refundRepository;
+    @Autowired private AdminReconciliationExceptionRepository adminReconciliationExceptionRepository;
     @Autowired private NotificationRepository notificationRepository;
     @Autowired private RefreshSessionRepository refreshSessionRepository;
     @Autowired private AdminAuditLogRepository adminAuditLogRepository;
@@ -126,6 +130,10 @@ class ReservationConcurrencyAndHoldsTest {
         refreshSessionRepository.deleteAll();
         notificationOutboxRepository.deleteAll();
         notificationRepository.deleteAll();
+        adminReconciliationExceptionRepository.deleteAll();
+        refundRepository.deleteAll();
+        paymentProviderEventRepository.deleteAll();
+        paymentOrderRepository.deleteAll();
         paymentRepository.deleteAll();
         auditEventRepository.deleteAll();
         idempotencyRepository.deleteAll();
@@ -526,12 +534,12 @@ class ReservationConcurrencyAndHoldsTest {
                         ))))
                 .andExpect(status().isBadRequest());
 
-        // Sandbox payment adapter strictly blocked in prod profile
+        // Sandbox payment gateway strictly blocked in prod profile
         MockEnvironment prodEnv = new MockEnvironment().withProperty("dummy", "1");
         prodEnv.setActiveProfiles("prod");
-        SandboxDeterministicPaymentAdapter prodAdapter = new SandboxDeterministicPaymentAdapter(prodEnv, railwayTimeSupport);
-        ReflectionTestUtils.setField(prodAdapter, "paymentMode", "mock");
+        MockPaymentGateway prodGateway = new MockPaymentGateway(prodEnv);
+        ReflectionTestUtils.setField(prodGateway, "paymentMode", "mock");
         assertThrows(IllegalStateException.class, () ->
-                prodAdapter.authorizeAndCapture(1L, "1234567890", 50000L, PaymentMethod.UPI, "SYNTH"));
+                prodGateway.createOrder("ORD-TEST", 50000L, "INR", Map.of()));
     }
 }

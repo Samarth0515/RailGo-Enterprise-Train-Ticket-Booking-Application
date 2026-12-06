@@ -122,6 +122,8 @@ public class BookingDto {
 
         private List<PassengerResponse> passengers;
         private PaymentSummary payment;
+        private PaymentDto.PaymentOrderResponse paymentOrder;
+        private List<PaymentDto.RefundRecordResponse> refunds;
     }
 
     @Data
@@ -137,6 +139,9 @@ public class BookingDto {
         private String coachNumber;
         private Integer seatNumber;
         private SeatType seatType;
+        private BookingStatus status;
+        private LocalDateTime cancelledAt;
+        private String refundId;
     }
 
     @Data
@@ -155,6 +160,42 @@ public class BookingDto {
     @NoArgsConstructor
     @AllArgsConstructor
     @Builder
+    public static class CancelBookingRequest {
+        private List<Long> passengerIds;
+        private String reason;
+        private String idempotencyKey;
+    }
+
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    @Builder
+    public static class CancellationPreviewResponse {
+        private String pnr;
+        private BookingStatus bookingStatus;
+        private boolean eligible;
+        private String eligibilityReason;
+        private String policyVersion;
+        private boolean fullCancellation;
+        private int activePassengerCount;
+        private int selectedPassengerCount;
+        private long capturedTotalMinor;
+        private Double capturedTotal;
+        private long alreadyRefundedMinor;
+        private Double alreadyRefunded;
+        private long cancellationFeeMinor;
+        private Double cancellationFee;
+        private long refundAmountMinor;
+        private Double refundAmount;
+        private Instant departureInstant;
+        private Instant cancellationCutoffAt;
+        private List<PassengerResponse> eligiblePassengers;
+    }
+
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    @Builder
     public static class CancelBookingResponse {
         private String pnr;
         private BookingStatus status;
@@ -162,6 +203,14 @@ public class BookingDto {
         private Double cancellationFee;
         private Double refundAmount;
         private String message;
+        private String refundId;
+        private com.railgo.entity.RefundStatus refundStatus;
+        private PaymentMethod paymentMethod;
+        private Long feeMinor;
+        private Long refundAmountMinor;
+        private Boolean partialCancellation;
+        private List<Long> cancelledPassengerIds;
+        private Integer remainingActivePassengers;
     }
 
     @Data

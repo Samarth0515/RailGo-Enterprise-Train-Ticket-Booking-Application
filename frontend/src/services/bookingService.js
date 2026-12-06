@@ -51,8 +51,46 @@ export const bookingService = {
     return res.data;
   },
 
-  async cancelBooking(pnr) {
-    const res = await api.post(`/bookings/${encodeURIComponent(pnr)}/cancel`);
+  async cancelBooking(pnr, payload = null, idempotencyKey = null) {
+    const headers = idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {};
+    const res = await api.post(`/bookings/${encodeURIComponent(pnr)}/cancel`, payload || {}, { headers });
+    return res.data;
+  },
+
+  async getCancellationPreview(pnr, passengerIds = []) {
+    const params = {};
+    if (Array.isArray(passengerIds) && passengerIds.length > 0) {
+      params.passengerIds = passengerIds.join(',');
+    }
+    const res = await api.get(`/bookings/${encodeURIComponent(pnr)}/cancel-preview`, { params });
+    return res.data;
+  },
+
+  async createPaymentOrder(pnr, paymentMethod = 'UPI') {
+    const res = await api.post('/payments/orders', { pnr, paymentMethod });
+    return res.data;
+  },
+
+  async getPaymentOrder(orderId) {
+    const res = await api.get(`/payments/orders/${encodeURIComponent(orderId)}`);
+    return res.data;
+  },
+
+  async verifyPaymentCheckout(orderId, payload) {
+    const res = await api.post(`/payments/orders/${encodeURIComponent(orderId)}/verify`, payload);
+    return res.data;
+  },
+
+  async reconcilePaymentOrder(orderId) {
+    const res = await api.post(`/payments/orders/${encodeURIComponent(orderId)}/reconcile`);
+    return res.data;
+  },
+
+  async simulateSandboxPayment(orderId, outcome, failureReason = null) {
+    const res = await api.post(`/payments/sandbox/orders/${encodeURIComponent(orderId)}/simulate`, {
+      outcome,
+      failureReason,
+    });
     return res.data;
   },
 

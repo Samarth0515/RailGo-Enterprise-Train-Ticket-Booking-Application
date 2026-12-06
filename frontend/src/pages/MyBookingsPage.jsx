@@ -14,6 +14,7 @@ import {
   Train,
   AlertTriangle,
   AlertCircle,
+  RefreshCw,
   X,
 } from 'lucide-react';
 
@@ -33,8 +34,12 @@ export const MyBookingsPage = () => {
 
   const [cancelModalOpen, setCancelModalOpen] = useState(false);
   const [selectedBookingForCancel, setSelectedBookingForCancel] = useState(null);
+  const [selectedPassengerIds, setSelectedPassengerIds] = useState([]);
+  const [cancelPreview, setCancelPreview] = useState(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [cancelResult, setCancelResult] = useState(null);
+  const [reconcilingPnr, setReconcilingPnr] = useState(null);
 
   useEffect(() => {
     setBookings([]);
@@ -94,35 +99,84 @@ export const MyBookingsPage = () => {
     }
   };
 
+  const loadCancelPreview = async (pnr, paxIds) => {
+    setPreviewLoading(true);
+    try {
+      const prev = await bookingService.getCancellationPreview(pnr, paxIds);
+      setCancelPreview(prev);
+    } catch (err) {
+      setCancelPreview({
+        eligible: false,
+        eligibilityReason: err.response?.data?.message || 'Unable to compute cancellation quote.',
+      });
+    } finally {
+      setPreviewLoading(false);
+    }
+  };
+
   const openCancelModal = (booking) => {
+    const activeIds = (booking.passengers || [])
+      .filter((p) => p.status !== 'CANCELLED')
+      .map((p) => p.id);
     setSelectedBookingForCancel(booking);
+    setSelectedPassengerIds(activeIds);
     setCancelResult(null);
+    setCancelPreview(null);
     setActionError('');
     setCancelModalOpen(true);
+    loadCancelPreview(booking.pnr, activeIds);
+  };
+
+  const handleToggleCancelPassenger = (paxId) => {
+    if (!selectedBookingForCancel) return;
+    const next = selectedPassengerIds.includes(paxId)
+      ? selectedPassengerIds.filter((id) => id !== paxId)
+      : [...selectedPassengerIds, paxId];
+    setSelectedPassengerIds(next);
+    if (next.length > 0) {
+      loadCancelPreview(selectedBookingForCancel.pnr, next);
+    } else {
+      setCancelPreview(null);
+    }
   };
 
   const handleConfirmCancel = async () => {
-    if (!selectedBookingForCancel) return;
+    if (!selectedBookingForCancel || selectedPassengerIds.length === 0) return;
     setCancelling(true);
     try {
-      const res = await bookingService.cancelBooking(selectedBookingForCancel.pnr);
+      const idempotencyKey = (typeof crypto !== 'undefined' && crypto.randomUUID)
+        ? `cancel-${crypto.randomUUID()}`
+        : `cancel-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const res = await bookingService.cancelBooking(
+        selectedBookingForCancel.pnr,
+        { passengerIds: selectedPassengerIds },
+        idempotencyKey
+      );
       setCancelResult(res);
-      const applyCancelled = (b) =>
-        b.pnr === selectedBookingForCancel.pnr
-          ? {
-              ...b,
-              status: 'CANCELLED',
-              cancellationRefund: res.refundAmount,
-              cancelledAt: new Date().toISOString(),
-            }
-          : b;
-      setBookings((prev) => prev.map(applyCancelled));
-      setPnrLookupResult((prev) => (prev ? applyCancelled(prev) : null));
+      const freshBooking = await bookingService.getBookingByPnr(selectedBookingForCancel.pnr);
+      setBookings((prev) => prev.map((b) => (b.pnr === freshBooking.pnr ? freshBooking : b)));
+      setPnrLookupResult((prev) => (prev && prev.pnr === freshBooking.pnr ? freshBooking : prev));
     } catch (err) {
       setActionError(err.response?.data?.message || 'Failed to cancel booking.');
       setCancelModalOpen(false);
     } finally {
       setCancelling(false);
+    }
+  };
+
+  const handleReconcileBooking = async (booking) => {
+    if (!booking?.paymentOrder?.orderId) return;
+    setReconcilingPnr(booking.pnr);
+    setActionError('');
+    try {
+      await bookingService.reconcilePaymentOrder(booking.paymentOrder.orderId);
+      const fresh = await bookingService.getBookingByPnr(booking.pnr);
+      setBookings((prev) => prev.map((b) => (b.pnr === fresh.pnr ? fresh : b)));
+      setPnrLookupResult((prev) => (prev && prev.pnr === fresh.pnr ? fresh : prev));
+    } catch (err) {
+      setActionError(err.response?.data?.message || 'Unable to verify payment status.');
+    } finally {
+      setReconcilingPnr(null);
     }
   };
 
@@ -278,6 +332,8 @@ export const MyBookingsPage = () => {
         ) : (
           filteredBookings.map((b) => {
             const isConfirmed = b.status === 'CONFIRMED';
+            const isPending = b.status === 'PENDING';
+            const statusVariant = isConfirmed ? 'success' : isPending ? 'warning' : 'danger';
             return (
               <div
                 key={b.pnr}
@@ -302,7 +358,7 @@ export const MyBookingsPage = () => {
                   </div>
 
                   <div className="flex items-center gap-3">
-                    <Badge variant={isConfirmed ? 'success' : 'danger'} size="md">
+                    <Badge variant={statusVariant} size="md">
                       {b.status}
                     </Badge>
                   </div>
@@ -333,36 +389,86 @@ export const MyBookingsPage = () => {
                   <span className="text-xs font-bold text-slate-400">Passengers:</span>
                   {b.passengers?.map((p, idx) => (
                     <span
-                      key={idx}
-                      className="text-xs font-semibold text-slate-700 bg-slate-100 px-2.5 py-1 rounded-lg flex items-center gap-1.5"
+                      key={p.id || idx}
+                      className={`text-xs font-semibold px-2.5 py-1 rounded-lg flex items-center gap-1.5 ${
+                        p.status === 'CANCELLED'
+                          ? 'bg-rose-50 text-rose-700'
+                          : 'text-slate-700 bg-slate-100'
+                      }`}
                     >
-                      <span>{p.name}</span>
-                      <strong className="text-blue-700">({p.coachNumber}-{p.seatNumber})</strong>
+                      <span className={p.status === 'CANCELLED' ? 'line-through' : ''}>{p.name}</span>
+                      <strong className={p.status === 'CANCELLED' ? 'text-rose-700' : 'text-blue-700'}>
+                        ({p.coachNumber}-{p.seatNumber})
+                      </strong>
+                      {p.status === 'CANCELLED' && (
+                        <span className="text-[10px] font-black uppercase bg-rose-100 px-1.5 py-0.5 rounded">[CANCELLED]</span>
+                      )}
                     </span>
                   ))}
                 </div>
 
+                {b.refunds?.length > 0 && (
+                  <div className="bg-slate-50 rounded-2xl p-3 text-xs space-y-1.5 border border-slate-100">
+                    <span className="font-bold text-slate-500 uppercase tracking-wider text-[10px] block">
+                      Refund Tracker
+                    </span>
+                    {b.refunds.map((r) => (
+                      <div key={r.refundId} className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-mono text-slate-700">
+                          {r.refundId} • {r.paymentMethod}
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <span className="font-bold text-slate-900">
+                            ₹{Math.round(r.amount)} (Fee ₹{Math.round(r.fee)})
+                          </span>
+                          <Badge
+                            variant={r.status === 'SUCCEEDED' ? 'success' : r.status === 'FAILED' ? 'danger' : 'warning'}
+                            size="sm"
+                          >
+                            {r.status}
+                          </Badge>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs">
                   <div>
-                    <span className="text-slate-400">Total Fare:</span>
+                    <span className="text-slate-400">{isPending ? 'Payable Fare:' : 'Total Fare:'}</span>
                     <strong className="text-slate-900 ml-1 text-sm font-bold">₹{Math.round(b.totalAmount)}</strong>
                     {b.cancellationRefund != null && (
                       <span className="text-emerald-700 font-bold ml-3 bg-emerald-50 px-2 py-0.5 rounded">
-                        Refund: ₹{Math.round(b.cancellationRefund)}
+                        Total Refunded: ₹{Math.round(b.cancellationRefund)}
                       </span>
                     )}
                   </div>
 
                   <div className="flex items-center gap-2">
-                    <Button
-                      onClick={() => handleDownload(b.pnr)}
-                      variant="outline"
-                      size="sm"
-                      icon={Download}
-                      className="rounded-xl"
-                    >
-                      PDF Ticket
-                    </Button>
+                    {isPending && b.paymentOrder?.orderId && (
+                      <Button
+                        onClick={() => handleReconcileBooking(b)}
+                        loading={reconcilingPnr === b.pnr}
+                        variant="outline"
+                        size="sm"
+                        icon={RefreshCw}
+                        className="rounded-xl border-amber-300 text-amber-800 hover:bg-amber-50"
+                      >
+                        Verify Payment
+                      </Button>
+                    )}
+
+                    {(isConfirmed || b.status === 'CANCELLED') && (
+                      <Button
+                        onClick={() => handleDownload(b.pnr)}
+                        variant="outline"
+                        size="sm"
+                        icon={Download}
+                        className="rounded-xl"
+                      >
+                        PDF Ticket
+                      </Button>
+                    )}
 
                     {isConfirmed && (
                       <Button
@@ -396,19 +502,25 @@ export const MyBookingsPage = () => {
             <div className="w-12 h-12 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">
               <Ticket className="w-6 h-6" />
             </div>
-            <h3 className="text-base font-bold text-slate-900">Cancellation Successful</h3>
+            <h3 className="text-base font-bold text-slate-900">
+              {cancelResult.refundStatus === 'FAILED' ? 'Seats Released — Refund Queued for Retry' : 'Cancellation Successful'}
+            </h3>
             <p className="text-xs text-slate-600 leading-relaxed">{cancelResult.message}</p>
-            <div className="p-3 bg-slate-50 rounded-xl text-xs space-y-1">
+            <div className="p-3 bg-slate-50 rounded-xl text-xs space-y-1 text-left">
               <div className="flex justify-between">
-                <span>Original Fare:</span>
-                <strong>₹{Math.round(cancelResult.totalAmount)}</strong>
+                <span>Refund ID:</span>
+                <strong className="font-mono text-slate-800">{cancelResult.refundId || '-'}</strong>
+              </div>
+              <div className="flex justify-between">
+                <span>Refund Status:</span>
+                <strong>{cancelResult.refundStatus || 'SUCCEEDED'} ({cancelResult.paymentMethod || 'ORIGINAL'})</strong>
               </div>
               <div className="flex justify-between text-rose-600">
                 <span>Cancellation Fee:</span>
                 <strong>- ₹{Math.round(cancelResult.cancellationFee)}</strong>
               </div>
               <div className="flex justify-between text-emerald-700 font-bold pt-1 border-t border-slate-200">
-                <span>Refund Processed:</span>
+                <span>Refund Amount:</span>
                 <strong>₹{Math.round(cancelResult.refundAmount)}</strong>
               </div>
             </div>
@@ -421,23 +533,72 @@ export const MyBookingsPage = () => {
             <div className="p-4 bg-amber-50 rounded-2xl border border-amber-200/80 flex items-start gap-3 text-xs text-amber-800">
               <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
               <div>
-                <p className="font-bold">Important Cancellation Notice</p>
+                <p className="font-bold">Authoritative Policy &amp; Cutoff Notice</p>
                 <p className="mt-1 text-amber-700 leading-relaxed">
-                  Upon cancellation, your seats will be released immediately. Standard cancellation fee will be deducted and the remaining refund will be initiated.
+                  Selected passenger seats release immediately. Refunds are credited to your original payment method ({cancelPreview?.policyVersion || '2026.1'}).
                 </p>
               </div>
             </div>
 
-            <div className="space-y-2 text-xs text-slate-600">
-              <div className="flex justify-between">
-                <span>Total Fare Paid</span>
-                <strong className="text-slate-900">₹{Math.round(selectedBookingForCancel?.totalAmount || 0)}</strong>
+            {selectedBookingForCancel?.passengers?.filter((p) => p.status !== 'CANCELLED').length > 1 && (
+              <div className="space-y-2 text-xs">
+                <span className="font-bold text-slate-700 block">Select Passengers to Cancel</span>
+                <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                  {selectedBookingForCancel.passengers
+                    .filter((p) => p.status !== 'CANCELLED')
+                    .map((p) => {
+                      const checked = selectedPassengerIds.includes(p.id);
+                      return (
+                        <label
+                          key={p.id}
+                          className={`flex items-center justify-between p-2.5 rounded-xl border cursor-pointer ${
+                            checked ? 'border-rose-300 bg-rose-50/50' : 'border-slate-200 bg-white'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => handleToggleCancelPassenger(p.id)}
+                            />
+                            <span className="font-bold text-slate-800">{p.name}</span>
+                          </div>
+                          <span className="font-mono text-slate-500">{p.coachNumber}-{p.seatNumber}</span>
+                        </label>
+                      );
+                    })}
+                </div>
               </div>
-              <div className="flex justify-between text-slate-500">
-                <span>Estimated Deduction</span>
-                <span>≈ ₹{selectedBookingForCancel?.coachType === 'FIRST_AC' ? '240' : selectedBookingForCancel?.coachType === 'TWO_TIER_AC' ? '200' : '180'}</span>
+            )}
+
+            {previewLoading ? (
+              <p className="text-xs text-slate-400 animate-pulse text-center py-2">Calculating server refund quote...</p>
+            ) : cancelPreview && !cancelPreview.eligible ? (
+              <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs font-semibold text-rose-700">
+                {cancelPreview.eligibilityReason}
               </div>
-            </div>
+            ) : cancelPreview ? (
+              <div className="space-y-2 text-xs text-slate-600 bg-slate-50 p-3.5 rounded-2xl border border-slate-100">
+                <div className="flex justify-between">
+                  <span>Captured Fare</span>
+                  <strong className="text-slate-900">₹{Math.round(cancelPreview.capturedTotal || 0)}</strong>
+                </div>
+                {cancelPreview.alreadyRefunded > 0 && (
+                  <div className="flex justify-between text-slate-500">
+                    <span>Already Refunded</span>
+                    <span>₹{Math.round(cancelPreview.alreadyRefunded)}</span>
+                  </div>
+                )}
+                <div className="flex justify-between text-rose-600">
+                  <span>Server Cancellation Fee</span>
+                  <strong>- ₹{Math.round(cancelPreview.cancellationFee || 0)}</strong>
+                </div>
+                <div className="flex justify-between text-emerald-700 font-bold pt-1.5 border-t border-slate-200">
+                  <span>Net Refund Amount</span>
+                  <strong>₹{Math.round(cancelPreview.refundAmount || 0)}</strong>
+                </div>
+              </div>
+            ) : null}
 
             <div className="pt-2 flex gap-3">
               <Button
@@ -452,6 +613,7 @@ export const MyBookingsPage = () => {
               <Button
                 onClick={handleConfirmCancel}
                 loading={cancelling}
+                disabled={previewLoading || selectedPassengerIds.length === 0 || !cancelPreview?.eligible}
                 variant="danger"
                 fullWidth
                 size="md"
