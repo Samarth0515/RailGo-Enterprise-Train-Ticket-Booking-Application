@@ -1,227 +1,369 @@
-import React, { useState, useEffect } from 'react';
-import { adminService } from '../../services/adminService';
+import React, { useState, useEffect, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { AdminLayout } from '../../components/layout/AdminLayout';
-import { 
-  Users, 
-  Train, 
-  Ticket, 
-  IndianRupee, 
-  TrendingUp, 
-  Percent, 
-  ArrowUpRight, 
-  CheckCircle2 
+import { adminService } from '../../services/adminService';
+import { Badge } from '../../components/common/Badge';
+import { Button } from '../../components/common/Button';
+import {
+  IndianRupee,
+  TicketCheck,
+  Users,
+  Train,
+  AlertTriangle,
+  TrendingUp,
+  RefreshCw,
+  ShieldAlert,
+  Calendar,
+  Percent,
 } from 'lucide-react';
 
 export const AdminDashboardPage = () => {
+  const navigate = useNavigate();
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const thirtyDaysAgoIso = new Date(Date.now() - 29 * 86400000).toISOString().slice(0, 10);
+
+  const [fromDate, setFromDate] = useState(thirtyDaysAgoIso);
+  const [toDate, setToDate] = useState(todayIso);
   const [stats, setStats] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  const loadStats = useCallback(async (fromVal = fromDate, toVal = toDate) => {
+    setLoading(true);
+    setError('');
+    try {
+      const data = await adminService.getDashboardStats({
+        from: fromVal || undefined,
+        to: toVal || undefined,
+      });
+      setStats(data);
+    } catch (err) {
+      setError(err.response?.data?.message || 'Failed to load dashboard intelligence.');
+    } finally {
+      setLoading(false);
+    }
+  }, [fromDate, toDate]);
 
   useEffect(() => {
-    adminService.getDashboardStats()
-      .then((data) => setStats(data))
-      .catch((err) => console.error('Error fetching admin dashboard stats:', err))
-      .finally(() => setLoading(false));
+    loadStats(thirtyDaysAgoIso, todayIso);
   }, []);
 
-  if (loading) {
-    return (
-      <AdminLayout title="System Overview">
-        <div className="p-12 text-center">
-          <p className="text-sm font-semibold text-slate-500 animate-pulse">Loading platform metrics & analytics...</p>
-        </div>
-      </AdminLayout>
-    );
-  }
+  const applyPreset = (days) => {
+    const end = new Date();
+    const start = new Date(Date.now() - (days - 1) * 86400000);
+    const f = start.toISOString().slice(0, 10);
+    const t = end.toISOString().slice(0, 10);
+    setFromDate(f);
+    setToDate(t);
+    loadStats(f, t);
+  };
 
-  const kpis = [
-    {
-      label: 'Total Registered Passengers',
-      value: stats?.totalUsers || 0,
-      icon: Users,
-      color: 'text-blue-600',
-      bg: 'bg-blue-50',
-    },
-    {
-      label: 'Active Scheduled Trains',
-      value: stats?.totalTrains || 0,
-      icon: Train,
-      color: 'text-purple-600',
-      bg: 'bg-purple-50',
-    },
-    {
-      label: 'Total Confirmed Bookings',
-      value: stats?.confirmedBookings || 0,
-      icon: Ticket,
-      color: 'text-emerald-600',
-      bg: 'bg-emerald-50',
-    },
-    {
-      label: 'Gross Platform Revenue',
-      value: `₹${(stats?.totalRevenue || 0).toLocaleString('en-IN')}`,
-      icon: IndianRupee,
-      color: 'text-amber-600',
-      bg: 'bg-amber-50',
-    },
-  ];
+  const formatMoney = (val) => `₹${Math.round(Number(val || 0)).toLocaleString('en-IN')}`;
 
   return (
-    <AdminLayout title="Executive Railway Dashboard">
+    <AdminLayout>
       <div className="space-y-8">
-        {/* KPI Cards Grid */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-          {kpis.map((kpi, idx) => {
-            const Icon = kpi.icon;
-            return (
-              <div
-                key={idx}
-                className="bg-white rounded-3xl border border-slate-200/90 p-6 shadow-subtle hover:shadow-card transition-all"
-              >
-                <div className="flex items-center justify-between mb-4">
-                  <span className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                    {kpi.label}
-                  </span>
-                  <div className={`w-10 h-10 rounded-2xl ${kpi.bg} ${kpi.color} flex items-center justify-center font-bold`}>
-                    <Icon className="w-5 h-5" />
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h1 className="text-2xl font-black text-slate-900 tracking-tight">System Intelligence &amp; Reconciliation</h1>
+            <p className="text-sm text-slate-500 mt-1">
+              DB-aggregated seat-leg capacity, payment/refund reconciliation, and operational telemetry.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 bg-white p-2 rounded-2xl border border-slate-200 shadow-subtle">
+            <div className="flex items-center gap-1.5 px-2 text-xs font-semibold text-slate-500">
+              <Calendar className="w-3.5 h-3.5" />
+              <input
+                type="date"
+                value={fromDate}
+                onChange={(e) => setFromDate(e.target.value)}
+                aria-label="From date"
+                className="border border-slate-200 rounded-lg px-2 py-1 text-xs font-mono text-slate-800"
+              />
+              <span>to</span>
+              <input
+                type="date"
+                value={toDate}
+                onChange={(e) => setToDate(e.target.value)}
+                aria-label="To date"
+                className="border border-slate-200 rounded-lg px-2 py-1 text-xs font-mono text-slate-800"
+              />
+            </div>
+            <Button size="sm" variant="primary" onClick={() => loadStats(fromDate, toDate)} className="rounded-xl">
+              Apply
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => applyPreset(7)} className="rounded-xl">
+              7D
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => applyPreset(30)} className="rounded-xl">
+              30D
+            </Button>
+            <Button size="sm" variant="outline" icon={RefreshCw} onClick={() => loadStats(fromDate, toDate)} className="rounded-xl">
+              Refresh
+            </Button>
+          </div>
+        </div>
+
+        {error && (
+          <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
+            {error}
+          </div>
+        )}
+
+        {loading ? (
+          <div className="p-16 text-center bg-white rounded-3xl border border-slate-200 text-slate-500 animate-pulse">
+            Computing reconciled metrics from database...
+          </div>
+        ) : stats && (
+          <>
+            {/* Financial & Operational KPIs */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+              <div className="bg-white p-6 rounded-3xl border border-slate-200/80 shadow-subtle">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">Net Revenue</span>
+                  <div className="p-2.5 bg-emerald-50 text-emerald-600 rounded-xl">
+                    <IndianRupee className="w-5 h-5" />
                   </div>
                 </div>
-                <p className="text-3xl font-black text-slate-900 tracking-tight">{kpi.value}</p>
-                <div className="flex items-center gap-1 text-xs text-emerald-600 font-bold mt-2">
-                  <TrendingUp className="w-3.5 h-3.5" />
-                  <span>Real-time telemetry</span>
+                <p className="text-3xl font-black text-slate-900 mt-3 tracking-tight">
+                  {formatMoney(stats.netRevenue)}
+                </p>
+                <p className="text-xs text-slate-500 mt-1.5 font-medium">
+                  Captured {formatMoney(stats.capturedRevenue)} &minus; Refunded {formatMoney(stats.refundedAmount)}
+                </p>
+              </div>
+
+              <div className="bg-white p-6 rounded-3xl border border-slate-200/80 shadow-subtle">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">Seat-Leg Occupancy</span>
+                  <div className="p-2.5 bg-blue-50 text-blue-600 rounded-xl">
+                    <Percent className="w-5 h-5" />
+                  </div>
                 </div>
+                <p className="text-3xl font-black text-slate-900 mt-3 tracking-tight">
+                  {stats.overallOccupancyRate !== null && stats.overallOccupancyRate !== undefined
+                    ? `${stats.overallOccupancyRate}%`
+                    : 'N/A'}
+                </p>
+                <p className="text-xs text-slate-500 mt-1.5 font-medium">
+                  {stats.totalSeatLegs > 0
+                    ? `${stats.bookedSeatLegs} / ${stats.totalSeatLegs} seat-legs booked`
+                    : 'No seat-leg capacity generated in range'}
+                </p>
               </div>
-            );
-          })}
-        </div>
 
-        {/* 7-Day Trend Chart & Class Revenue Breakdown */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-          {/* Daily Trend Chart (SVG) */}
-          <div className="lg:col-span-8 bg-white rounded-3xl border border-slate-200/90 p-6 sm:p-8 shadow-subtle space-y-6">
-            <div className="flex items-center justify-between pb-4 border-b border-slate-100">
-              <div>
-                <h3 className="text-base font-bold text-slate-900">7-Day Booking Volume & Revenue Trend</h3>
-                <p className="text-xs text-slate-500 mt-0.5">Automated aggregation across all routes</p>
+              <div className="bg-white p-6 rounded-3xl border border-slate-200/80 shadow-subtle">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">Bookings (Range)</span>
+                  <div className="p-2.5 bg-indigo-50 text-indigo-600 rounded-xl">
+                    <TicketCheck className="w-5 h-5" />
+                  </div>
+                </div>
+                <p className="text-3xl font-black text-slate-900 mt-3 tracking-tight">
+                  {stats.totalBookings}
+                </p>
+                <p className="text-xs text-slate-500 mt-1.5 font-medium">
+                  {stats.confirmedBookings} confirmed &bull; {stats.cancelledBookings} cancelled
+                  {stats.cancellationRateMeasured !== null && stats.cancellationRateMeasured !== undefined
+                    ? ` (${stats.cancellationRateMeasured}%)`
+                    : ''}
+                </p>
               </div>
-              <span className="text-xs font-bold text-purple-700 bg-purple-50 px-3 py-1 rounded-full">
-                Past Week
-              </span>
-            </div>
 
-            {/* SVG Visual Graph */}
-            <div className="space-y-4">
-              <div className="h-44 flex items-end justify-between gap-3 pt-6 px-2">
-                {stats?.recentBookingsTrend?.map((item, idx) => {
-                  const maxCount = Math.max(...(stats.recentBookingsTrend.map(t => t.bookingsCount) || [1]), 10);
-                  const barHeight = Math.max(15, (item.bookingsCount / maxCount) * 100);
-
-                  return (
-                    <div key={idx} className="flex-1 flex flex-col items-center gap-2 group relative">
-                      {/* Tooltip on hover */}
-                      <div className="absolute -top-10 opacity-0 group-hover:opacity-100 bg-slate-900 text-white text-[10px] font-bold py-1 px-2 rounded-lg transition-opacity pointer-events-none whitespace-nowrap z-10">
-                        {item.bookingsCount} bookings • ₹{Math.round(item.revenue)}
-                      </div>
-
-                      <div className="w-full max-w-[42px] bg-blue-100 group-hover:bg-blue-200 rounded-xl overflow-hidden flex flex-col justify-end h-36 p-1">
-                        <div
-                          className="w-full bg-blue-600 group-hover:bg-blue-700 rounded-lg transition-all duration-300"
-                          style={{ height: `${barHeight}%` }}
-                        ></div>
-                      </div>
-                      <span className="text-[11px] font-bold text-slate-500 truncate">{item.date}</span>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-
-          {/* Revenue by Class Breakdown */}
-          <div className="lg:col-span-4 bg-white rounded-3xl border border-slate-200/90 p-6 shadow-subtle space-y-5">
-            <h3 className="text-base font-bold text-slate-900 pb-3 border-b border-slate-100">
-              Revenue by Class
-            </h3>
-
-            <div className="space-y-3">
-              {stats?.revenueByClass &&
-                Object.entries(stats.revenueByClass).map(([classCode, amount]) => {
-                  return (
-                    <div key={classCode} className="p-3 bg-slate-50 rounded-2xl border border-slate-100 flex items-center justify-between text-xs">
-                      <div>
-                        <span className="font-extrabold text-slate-900 block">{classCode}</span>
-                        <span className="text-slate-400 text-[10px]">Indian Railways Quota</span>
-                      </div>
-                      <span className="text-sm font-black text-blue-700">₹{Math.round(amount)}</span>
-                    </div>
-                  );
-                })}
-            </div>
-
-            <div className="pt-3 border-t border-slate-100 text-xs text-slate-500 space-y-1">
-              <div className="flex justify-between">
-                <span>Cancellation Rate:</span>
-                <strong className="text-rose-600 font-bold">{stats?.cancellationRate || 0}%</strong>
-              </div>
-              <div className="flex justify-between">
-                <span>Today's Bookings:</span>
-                <strong className="text-slate-900 font-bold">{stats?.todayBookings || 0}</strong>
+              <div className="bg-white p-6 rounded-3xl border border-slate-200/80 shadow-subtle">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">Fleet &amp; Users</span>
+                  <div className="p-2.5 bg-amber-50 text-amber-600 rounded-xl">
+                    <Train className="w-5 h-5" />
+                  </div>
+                </div>
+                <p className="text-3xl font-black text-slate-900 mt-3 tracking-tight">
+                  {stats.activeTrains} <span className="text-base font-bold text-slate-400">/ {stats.totalTrains} active</span>
+                </p>
+                <p className="text-xs text-slate-500 mt-1.5 font-medium">
+                  {stats.activeSchedulesInRange} active / {stats.cancelledSchedulesInRange} cancelled runs &bull; {stats.activeUsers} active users
+                </p>
               </div>
             </div>
-          </div>
-        </div>
 
-        {/* Top Trains Occupancy Table */}
-        <div className="bg-white rounded-3xl border border-slate-200/90 p-6 sm:p-8 shadow-subtle space-y-6">
-          <div className="flex items-center justify-between pb-4 border-b border-slate-100">
-            <div>
-              <h3 className="text-base font-bold text-slate-900">Train Occupancy & Fleet Capacity</h3>
-              <p className="text-xs text-slate-500 mt-0.5">Live passenger load across active corridors</p>
+            {/* Secondary Operational & Reconciliation Telemetry Strip */}
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+              <div className="bg-white p-4 rounded-2xl border border-slate-200/80 flex items-center justify-between">
+                <div>
+                  <span className="text-[11px] font-bold uppercase text-slate-400">Hold Conversion</span>
+                  <p className="text-lg font-black text-slate-900 mt-0.5">
+                    {stats.holdConversionRatePercent !== null && stats.holdConversionRatePercent !== undefined
+                      ? `${stats.holdConversionRatePercent}%`
+                      : 'N/A'}
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    {stats.confirmedHoldsCount} / {stats.totalHoldsCount} holds confirmed
+                  </p>
+                </div>
+                <TrendingUp className="w-5 h-5 text-slate-400" />
+              </div>
+
+              <div className="bg-white p-4 rounded-2xl border border-slate-200/80 flex items-center justify-between">
+                <div>
+                  <span className="text-[11px] font-bold uppercase text-slate-400">Active Queue</span>
+                  <p className="text-lg font-black text-slate-900 mt-0.5">
+                    RAC: {stats.activeRacCount} &bull; WL: {stats.activeWaitlistCount}
+                  </p>
+                  <p className="text-[11px] text-slate-500">Live un-promoted queue entries</p>
+                </div>
+                <Users className="w-5 h-5 text-slate-400" />
+              </div>
+
+              <div className="bg-white p-4 rounded-2xl border border-slate-200/80 flex items-center justify-between">
+                <div>
+                  <span className="text-[11px] font-bold uppercase text-slate-400">Refund Pipeline</span>
+                  <p className="text-lg font-black text-slate-900 mt-0.5">
+                    {stats.failedRefundCount} failed &bull; {formatMoney(stats.pendingRefundAmount)} pending
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    Ledger delta: {formatMoney((stats.ledgerDiscrepancyMinor || 0) / 100)}
+                  </p>
+                </div>
+                <AlertTriangle className={`w-5 h-5 ${stats.failedRefundCount > 0 ? 'text-amber-500' : 'text-slate-400'}`} />
+              </div>
+
+              <button
+                type="button"
+                onClick={() => navigate('/admin/bookings')}
+                className="bg-white p-4 rounded-2xl border border-slate-200/80 hover:border-blue-300 flex items-center justify-between text-left transition-colors"
+              >
+                <div>
+                  <span className="text-[11px] font-bold uppercase text-slate-400">Open Exceptions</span>
+                  <p className="text-lg font-black text-slate-900 mt-0.5">
+                    {stats.openReconciliationExceptions} open
+                  </p>
+                  <p className="text-[11px] text-blue-600 font-semibold">Review in Bookings &amp; Exceptions &rarr;</p>
+                </div>
+                <ShieldAlert className={`w-5 h-5 ${stats.openReconciliationExceptions > 0 ? 'text-rose-500' : 'text-emerald-500'}`} />
+              </button>
             </div>
-          </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="text-slate-400 uppercase font-bold border-b border-slate-100">
-                <tr>
-                  <th className="pb-3">Train Number</th>
-                  <th className="pb-3">Train Name</th>
-                  <th className="pb-3">Total Fleet Seats</th>
-                  <th className="pb-3">Active Booked</th>
-                  <th className="pb-3 w-48">Occupancy Rate</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 font-medium">
-                {stats?.topTrainsOccupancy?.map((t, i) => (
-                  <tr key={i} className="hover:bg-slate-50/60 transition-colors">
-                    <td className="py-3.5 font-bold font-mono text-slate-900">#{t.trainNumber}</td>
-                    <td className="py-3.5 font-bold text-slate-800">{t.trainName}</td>
-                    <td className="py-3.5 text-slate-600">{t.totalSeats} seats</td>
-                    <td className="py-3.5 font-semibold text-blue-700">{t.bookedSeats} booked</td>
-                    <td className="py-3.5">
-                      <div className="flex items-center gap-2.5">
-                        <div className="flex-1 bg-slate-100 rounded-full h-2 overflow-hidden">
-                          <div
-                            className={`h-full rounded-full ${
-                              t.occupancyPercentage >= 85
-                                ? 'bg-emerald-500'
-                                : t.occupancyPercentage >= 50
-                                ? 'bg-blue-600'
-                                : 'bg-amber-500'
-                            }`}
-                            style={{ width: `${Math.min(100, t.occupancyPercentage)}%` }}
-                          ></div>
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+              {/* Daily Booking & Revenue Trends */}
+              <div className="lg:col-span-2 bg-white p-6 rounded-3xl border border-slate-200/80 shadow-subtle">
+                <h2 className="font-bold text-slate-900 text-base mb-4">
+                  Daily Trend ({stats.filterFrom} to {stats.filterTo})
+                </h2>
+
+                {(!stats.recentBookingsTrend || stats.recentBookingsTrend.length === 0) ? (
+                  <p className="text-xs text-slate-400 py-8 text-center">No bookings recorded in the selected date window.</p>
+                ) : (
+                  <div className="space-y-3 max-h-72 overflow-y-auto pr-1">
+                    {stats.recentBookingsTrend.map((d, i) => (
+                      <div key={i} className="space-y-1">
+                        <div className="flex justify-between text-xs font-semibold text-slate-600">
+                          <span className="font-mono">{d.date}</span>
+                          <span className="text-slate-900 font-bold">
+                            {d.bookingsCount} total ({d.confirmedBookings} cnf / {d.cancelledBookings} can) &bull; Net {formatMoney(d.netRevenue)}
+                          </span>
                         </div>
-                        <span className="font-extrabold text-slate-900 text-xs w-10 text-right">
-                          {t.occupancyPercentage}%
-                        </span>
+                        <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-gradient-to-r from-blue-600 to-indigo-600 rounded-full"
+                            style={{ width: `${Math.min(100, (d.bookingsCount / Math.max(...stats.recentBookingsTrend.map((x) => x.bookingsCount), 1)) * 100)}%` }}
+                          />
+                        </div>
                       </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Net Revenue by Class */}
+              <div className="bg-white p-6 rounded-3xl border border-slate-200/80 shadow-subtle">
+                <h2 className="font-bold text-slate-900 text-base mb-4">Net Revenue by Coach Class</h2>
+
+                {(!stats.classMetrics || stats.classMetrics.length === 0) ? (
+                  <p className="text-xs text-slate-400 py-8 text-center">No settled class revenue in selected range.</p>
+                ) : (
+                  <div className="space-y-3">
+                    {stats.classMetrics.map((cm) => (
+                      <div key={cm.coachType} className="p-3 bg-slate-50 rounded-xl border border-slate-100 flex items-center justify-between">
+                        <div>
+                          <span className="text-xs font-black text-slate-800">{cm.coachType}</span>
+                          <p className="text-[11px] text-slate-500">
+                            {cm.bookingsCount} booking(s) &bull; Gross {formatMoney(cm.grossRevenue)}
+                          </p>
+                        </div>
+                        <span className="text-sm font-black text-slate-900">{formatMoney(cm.netRevenue)}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Train Seat-Leg Capacity & Occupancy (No Fabricated Fallback) */}
+            <div className="bg-white rounded-3xl border border-slate-200/80 shadow-subtle p-6">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+                <h2 className="font-bold text-slate-900 text-base">Train Seat-Leg Occupancy &amp; Fleet Utilization</h2>
+                <Badge variant={stats.occupancyDataStatus === 'MEASURED' ? 'success' : 'warning'} size="sm">
+                  {stats.occupancyDataStatus === 'MEASURED' ? 'MEASURED INVENTORY' : 'NO CAPACITY INVENTORY IN RANGE'}
+                </Badge>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200/80 text-[11px] font-bold text-slate-400 uppercase tracking-wider">
+                      <th className="py-3 px-4">Train</th>
+                      <th className="py-3 px-4">Status</th>
+                      <th className="py-3 px-4">Configured Seats</th>
+                      <th className="py-3 px-4">Seat-Legs (Booked / Total)</th>
+                      <th className="py-3 px-4">Runs (Cancelled)</th>
+                      <th className="py-3 px-4">Occupancy %</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-xs">
+                    {(stats.topTrainsOccupancy || []).length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="py-8 text-center text-slate-400">
+                          No trains registered yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      stats.topTrainsOccupancy.map((t) => (
+                        <tr key={t.trainNumber} className="hover:bg-slate-50/70">
+                          <td className="py-3.5 px-4 font-bold text-slate-900">
+                            {t.trainName} <span className="text-slate-400 font-mono">#{t.trainNumber}</span>
+                          </td>
+                          <td className="py-3.5 px-4">
+                            <Badge variant={t.trainStatus === 'ACTIVE' ? 'success' : 'secondary'} size="sm">
+                              {t.trainStatus}
+                            </Badge>
+                          </td>
+                          <td className="py-3.5 px-4 font-mono">
+                            {t.totalSeats} ({t.totalCoaches} coaches)
+                          </td>
+                          <td className="py-3.5 px-4 font-bold text-blue-700 font-mono">
+                            {t.bookedSeatLegs} / {t.totalSeatLegs}
+                          </td>
+                          <td className="py-3.5 px-4 font-mono text-slate-600">
+                            {t.schedulesCount} ({t.cancelledSchedulesCount})
+                          </td>
+                          <td className="py-3.5 px-4">
+                            {t.occupancyPercentage !== null && t.occupancyPercentage !== undefined ? (
+                              <Badge variant={t.occupancyPercentage > 70 ? 'danger' : 'success'} size="sm">
+                                {t.occupancyPercentage}%
+                              </Badge>
+                            ) : (
+                              <span className="text-slate-400 font-semibold italic">N/A (No inventory)</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </>
+        )}
       </div>
     </AdminLayout>
   );

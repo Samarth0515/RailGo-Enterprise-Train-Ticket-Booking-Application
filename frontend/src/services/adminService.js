@@ -1,8 +1,11 @@
 import api from '../utils/api';
 
 export const adminService = {
-  async getDashboardStats() {
-    const res = await api.get('/admin/dashboard');
+  async getDashboardStats(params = {}) {
+    const cleanParams = {};
+    if (params.from) cleanParams.from = params.from;
+    if (params.to) cleanParams.to = params.to;
+    const res = await api.get('/admin/dashboard', { params: cleanParams });
     return res.data;
   },
 
@@ -137,6 +140,74 @@ export const adminService = {
 
   async prepareScheduleChart(scheduleId) {
     const res = await api.post(`/admin/schedules/${scheduleId}/chart-prepare`);
+    return res.data;
+  },
+
+  async getAllUsers(params = {}) {
+    const clean = {};
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '') clean[k] = v;
+    });
+    const res = await api.get('/admin/users', { params: clean });
+    return res.data;
+  },
+
+  async updateUserStatus(userId, payload) {
+    const res = await api.patch(`/admin/users/${userId}/status`, payload);
+    return res.data;
+  },
+
+  async updateUserRole(userId, payload) {
+    const res = await api.patch(`/admin/users/${userId}/role`, payload);
+    return res.data;
+  },
+
+  async getScheduleOperations(scheduleId) {
+    const res = await api.get(`/admin/schedules/${scheduleId}/operations`);
+    return res.data;
+  },
+
+  async updateScheduleOperations(scheduleId, payload) {
+    const res = await api.patch(`/admin/schedules/${scheduleId}/operations`, payload);
+    return res.data;
+  },
+
+  async previewBulkRunCancellation(scheduleId) {
+    const res = await api.get(`/admin/schedules/${scheduleId}/cancel-preview`);
+    return res.data;
+  },
+
+  async executeBulkRunCancellation(scheduleId, payload) {
+    const res = await api.post(`/admin/schedules/${scheduleId}/cancel-run`, payload);
+    return res.data;
+  },
+
+  async getScheduleManifest(scheduleId) {
+    const res = await api.get(`/admin/schedules/${scheduleId}/manifest`);
+    return res.data;
+  },
+
+  async downloadScheduleManifestCsv(scheduleId) {
+    const res = await api.get(`/admin/schedules/${scheduleId}/manifest/export`, {
+      responseType: 'blob',
+    });
+    const blob = new Blob([res.data], { type: 'text/csv;charset=utf-8;' });
+    const url = window.URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', `RailGo_Manifest_Schedule_${scheduleId}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    link.parentNode.removeChild(link);
+    window.URL.revokeObjectURL(url);
+  },
+
+  async queryAuditLogs(params = {}) {
+    const clean = {};
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '') clean[k] = v;
+    });
+    const res = await api.get('/admin/audit-logs', { params: clean });
     return res.data;
   },
 };

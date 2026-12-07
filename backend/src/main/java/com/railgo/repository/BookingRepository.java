@@ -52,4 +52,41 @@ public interface BookingRepository extends JpaRepository<Booking, Long> {
 
     @Query("SELECT COUNT(b) FROM Booking b WHERE b.fromStation.id = :stationId OR b.toStation.id = :stationId")
     long countByStationId(@Param("stationId") Long stationId);
+
+    @Query("SELECT b.status, COUNT(b) FROM Booking b " +
+           "WHERE b.bookingDate >= :fromDt AND b.bookingDate <= :toDt GROUP BY b.status")
+    List<Object[]> countGroupedByStatusInRange(
+            @Param("fromDt") LocalDateTime fromDt,
+            @Param("toDt") LocalDateTime toDt);
+
+    @Query("SELECT COALESCE(SUM(COALESCE(b.totalAmountMinor, 0)), 0), COALESCE(SUM(b.totalAmount), 0.0) " +
+           "FROM Booking b WHERE b.bookingDate >= :fromDt AND b.bookingDate <= :toDt " +
+           "AND b.status IN (com.railgo.entity.BookingStatus.CONFIRMED, com.railgo.entity.BookingStatus.CANCELLED)")
+    List<Object[]> sumSettledBookingTotalsInRange(
+            @Param("fromDt") LocalDateTime fromDt,
+            @Param("toDt") LocalDateTime toDt);
+
+    @Query("SELECT b.coachType, COUNT(b), COALESCE(SUM(COALESCE(b.totalAmountMinor, 0)), 0), " +
+           "COALESCE(SUM(b.totalAmount), 0.0), COALESCE(SUM(COALESCE(b.cancellationRefund, 0.0)), 0.0) " +
+           "FROM Booking b WHERE b.bookingDate >= :fromDt AND b.bookingDate <= :toDt " +
+           "AND b.status IN (com.railgo.entity.BookingStatus.CONFIRMED, com.railgo.entity.BookingStatus.CANCELLED) " +
+           "GROUP BY b.coachType")
+    List<Object[]> aggregateRevenueByClassInRange(
+            @Param("fromDt") LocalDateTime fromDt,
+            @Param("toDt") LocalDateTime toDt);
+
+    @Query("SELECT YEAR(b.bookingDate), MONTH(b.bookingDate), DAY(b.bookingDate), b.status, COUNT(b), " +
+           "COALESCE(SUM(COALESCE(b.totalAmountMinor, 0)), 0), COALESCE(SUM(b.totalAmount), 0.0), " +
+           "COALESCE(SUM(COALESCE(b.cancellationRefund, 0.0)), 0.0) " +
+           "FROM Booking b WHERE b.bookingDate >= :fromDt AND b.bookingDate <= :toDt " +
+           "GROUP BY YEAR(b.bookingDate), MONTH(b.bookingDate), DAY(b.bookingDate), b.status " +
+           "ORDER BY YEAR(b.bookingDate) ASC, MONTH(b.bookingDate) ASC, DAY(b.bookingDate) ASC")
+    List<Object[]> aggregateDailyTrendsInRange(
+            @Param("fromDt") LocalDateTime fromDt,
+            @Param("toDt") LocalDateTime toDt);
+
+    @Query("SELECT b.user.id, COUNT(b), " +
+           "SUM(CASE WHEN b.status = com.railgo.entity.BookingStatus.CONFIRMED THEN 1 ELSE 0 END) " +
+           "FROM Booking b GROUP BY b.user.id")
+    List<Object[]> aggregateUserBookingCounts();
 }

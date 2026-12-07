@@ -9,7 +9,8 @@ import {
   Users, 
   ArrowLeft, 
   LogOut, 
-  ShieldCheck 
+  ShieldCheck,
+  FileText
 } from 'lucide-react';
 
 export const AdminLayout = ({ children, title = 'Admin Dashboard' }) => {
@@ -23,6 +24,7 @@ export const AdminLayout = ({ children, title = 'Admin Dashboard' }) => {
     { name: 'All Bookings', path: '/admin/bookings', icon: Ticket },
     { name: 'Stations', path: '/admin/stations', icon: MapPin },
     { name: 'Users Master', path: '/admin/users', icon: Users },
+    { name: 'Audit Logs', path: '/admin/audit-logs', icon: FileText },
   ];
 
   const handleLogout = async () => {

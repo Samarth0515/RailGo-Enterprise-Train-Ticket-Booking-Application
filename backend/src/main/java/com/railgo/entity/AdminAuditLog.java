@@ -33,6 +33,18 @@ public class AdminAuditLog {
     @Column(nullable = false, length = 500)
     private String summary;
 
+    @Column(name = "actor_email", length = 255)
+    private String actorEmail;
+
+    @Column(length = 500)
+    private String reason;
+
+    @Column(name = "redacted_diff", length = 4000)
+    private String redactedDiff;
+
+    @Column(name = "correlation_id", length = 64)
+    private String correlationId;
+
     @Column(name = "created_at", nullable = false)
     @Builder.Default
     private LocalDateTime createdAt = LocalDateTime.now();

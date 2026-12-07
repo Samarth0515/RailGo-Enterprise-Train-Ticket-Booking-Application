@@ -49,6 +49,14 @@ public class TrainDto {
         private String runsOnDays;
         private Boolean chartPrepared;
 
+        private TrainStatus runStatus;
+        private Integer delayMinutes;
+        private String platformOverride;
+        private String rescheduledDepartureTime;
+        private String operationalReason;
+        private Instant operationalUpdatedAt;
+        private String operationalAdvisorySource;
+
         private List<TrainStopDto> routeStops;
         private List<ClassOption> classes;
     }

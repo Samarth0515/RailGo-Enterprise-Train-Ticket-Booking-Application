@@ -46,4 +46,26 @@ public class TrainSchedule {
 
     @Column(name = "chart_prepared_at")
     private Instant chartPreparedAt;
+
+    @Column(name = "delay_minutes", nullable = false)
+    @Builder.Default
+    private Integer delayMinutes = 0;
+
+    @Column(name = "platform_override", length = 24)
+    private String platformOverride;
+
+    @Column(name = "rescheduled_departure_time", length = 16)
+    private String rescheduledDepartureTime;
+
+    @Column(name = "operational_reason", length = 500)
+    private String operationalReason;
+
+    @Column(name = "operational_effective_at")
+    private Instant operationalEffectiveAt;
+
+    @Column(name = "operational_updated_at")
+    private Instant operationalUpdatedAt;
+
+    @Column(name = "operational_updated_by")
+    private Long operationalUpdatedBy;
 }

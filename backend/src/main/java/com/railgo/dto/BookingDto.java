@@ -118,6 +118,15 @@ public class BookingDto {
         private QuotaCode quotaCode;
         private Boolean chartPrepared;
 
+        private String runStatus;
+        private Integer delayMinutes;
+        private String platformOverride;
+        private String rescheduledDepartureTime;
+        private String operationalReason;
+        private Instant operationalEffectiveAt;
+        private Instant operationalUpdatedAt;
+        private String operationalAdvisorySource;
+
         private Double baseFare;
         private Double reservationFee;
         private Double gst;

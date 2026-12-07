@@ -39,7 +39,7 @@ public class AdminFleetService {
     private final ScheduleInventoryService scheduleInventoryService;
     private final RailwayTimeSupport railwayTimeSupport;
     private final BookingRepository bookingRepository;
-    private final AdminAuditLogRepository adminAuditLogRepository;
+    private final AdminAuditService adminAuditService;
 
     @Transactional(readOnly = true)
     public AdminTrainDto.TrainPageResponse listTrains(String query, TrainStatus statusFilter, int page, int size) {
@@ -713,6 +713,11 @@ public class AdminFleetService {
                 .availableSeats(availableSeats)
                 .bookedSeats(bookedSeats)
                 .hasBookings(bookingRepository.existsByTrainScheduleId(s.getId()))
+                .delayMinutes(s.getDelayMinutes() != null ? s.getDelayMinutes() : 0)
+                .platformOverride(s.getPlatformOverride())
+                .rescheduledDepartureTime(s.getRescheduledDepartureTime())
+                .operationalReason(s.getOperationalReason())
+                .chartPrepared(Boolean.TRUE.equals(s.getChartPrepared()))
                 .build();
     }
 
@@ -731,12 +736,6 @@ public class AdminFleetService {
         if (actorUserId == null) {
             return;
         }
-        adminAuditLogRepository.save(AdminAuditLog.builder()
-                .actorUserId(actorUserId)
-                .action(action)
-                .entityType("TRAIN")
-                .entityId(entityId)
-                .summary(summary)
-                .build());
+        adminAuditService.recordAudit(actorUserId, action, "TRAIN", entityId, summary);
     }
 }

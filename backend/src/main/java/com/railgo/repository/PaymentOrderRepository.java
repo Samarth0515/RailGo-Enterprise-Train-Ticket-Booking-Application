@@ -10,6 +10,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
@@ -28,4 +29,11 @@ public interface PaymentOrderRepository extends JpaRepository<PaymentOrder, Long
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT po FROM PaymentOrder po WHERE po.providerOrderId = :providerOrderId")
     Optional<PaymentOrder> findWithLockByProviderOrderId(@Param("providerOrderId") String providerOrderId);
+
+    @Query("SELECT COALESCE(SUM(po.amountMinor), 0), COUNT(po) FROM PaymentOrder po " +
+           "WHERE po.status = :status AND po.createdAt >= :fromInst AND po.createdAt <= :toInst")
+    List<Object[]> sumAmountAndCountByStatusInRange(
+            @Param("status") PaymentOrderStatus status,
+            @Param("fromInst") Instant fromInst,
+            @Param("toInst") Instant toInst);
 }

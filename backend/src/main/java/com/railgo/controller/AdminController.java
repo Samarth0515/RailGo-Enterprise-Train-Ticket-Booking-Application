@@ -1,16 +1,15 @@
 package com.railgo.controller;
 
 import com.railgo.dto.AdminDto;
+import com.railgo.dto.AdminOpsDto;
 import com.railgo.dto.AdminTrainDto;
 import com.railgo.dto.BookingDto;
 import com.railgo.dto.PaymentDto;
 import com.railgo.dto.QuotaDto;
 import com.railgo.dto.StationDto;
-import com.railgo.dto.UserDto;
 import com.railgo.entity.ReconciliationStatus;
+import com.railgo.entity.Role;
 import com.railgo.entity.TrainStatus;
-import com.railgo.entity.User;
-import com.railgo.repository.UserRepository;
 import com.railgo.security.CustomUserDetails;
 import com.railgo.service.*;
 import io.swagger.v3.oas.annotations.Operation;
@@ -18,6 +17,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -27,9 +27,9 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Collectors;
 
 @RestController
 @RequestMapping("/api/admin")
@@ -41,17 +41,21 @@ public class AdminController {
 
     private final AdminService adminService;
     private final AdminFleetService adminFleetService;
+    private final AdminOperationsService adminOperationsService;
+    private final AdminUserService adminUserService;
+    private final AdminAuditService adminAuditService;
     private final StationService stationService;
     private final BookingService bookingService;
     private final PaymentLifecycleService paymentLifecycleService;
     private final ReservationQueueService reservationQueueService;
     private final PdfTicketService pdfTicketService;
-    private final UserRepository userRepository;
 
     @GetMapping("/dashboard")
-    @Operation(summary = "Get admin dashboard KPI metrics, trends, and occupancy rates")
-    public ResponseEntity<AdminDto.DashboardStats> getDashboardStats() {
-        return ResponseEntity.ok(adminService.getDashboardStats());
+    @Operation(summary = "Get reconciled admin dashboard KPI metrics, date-filtered trends, and real seat-leg occupancy")
+    public ResponseEntity<AdminDto.DashboardStats> getDashboardStats(
+            @RequestParam(value = "from", required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam(value = "to", required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to) {
+        return ResponseEntity.ok(adminService.getDashboardStats(from, to));
     }
 
     @GetMapping("/bookings")
@@ -214,23 +218,30 @@ public class AdminController {
     }
 
     @GetMapping("/users")
-    @Operation(summary = "Get list of registered users")
-    public ResponseEntity<List<UserDto.ProfileResponse>> getAllUsers() {
-        List<User> users = userRepository.findAll();
-        List<UserDto.ProfileResponse> responses = users.stream().map(u ->
-                UserDto.ProfileResponse.builder()
-                        .id(u.getId())
-                        .name(u.getName())
-                        .email(u.getEmail())
-                        .mobile(u.getMobile())
-                        .dateOfBirth(u.getDateOfBirth())
-                        .gender(u.getGender())
-                        .address(u.getAddress())
-                        .role(u.getRole().name())
-                        .createdAt(u.getCreatedAt())
-                        .build()
-        ).collect(Collectors.toList());
-        return ResponseEntity.ok(responses);
+    @Operation(summary = "List registered users with booking counts, role, and account status")
+    public ResponseEntity<List<AdminDto.AdminUserSummary>> getAllUsers(
+            @RequestParam(value = "query", required = false) String query,
+            @RequestParam(value = "role", required = false) Role role,
+            @RequestParam(value = "enabled", required = false) Boolean enabled) {
+        return ResponseEntity.ok(adminUserService.listUsers(query, role, enabled));
+    }
+
+    @PatchMapping("/users/{userId}/status")
+    @Operation(summary = "Enable or disable a user account with self-lockout and last-admin protection")
+    public ResponseEntity<AdminDto.AdminUserActionResponse> updateUserStatus(
+            @PathVariable Long userId,
+            @Valid @RequestBody AdminDto.UpdateUserStatusRequest request,
+            @AuthenticationPrincipal CustomUserDetails adminUser) {
+        return ResponseEntity.ok(adminUserService.updateUserStatus(userId, request, adminUser.getId()));
+    }
+
+    @PatchMapping("/users/{userId}/role")
+    @Operation(summary = "Update user role with self-lockout and last-admin protection")
+    public ResponseEntity<AdminDto.AdminUserActionResponse> updateUserRole(
+            @PathVariable Long userId,
+            @Valid @RequestBody AdminDto.UpdateUserRoleRequest request,
+            @AuthenticationPrincipal CustomUserDetails adminUser) {
+        return ResponseEntity.ok(adminUserService.updateUserRole(userId, request, adminUser.getId()));
     }
 
     @GetMapping("/payments/exceptions")
@@ -285,5 +296,74 @@ public class AdminController {
             @PathVariable Long scheduleId,
             @AuthenticationPrincipal CustomUserDetails adminUser) {
         return ResponseEntity.ok(reservationQueueService.prepareChartForSchedule(scheduleId, adminUser.getId()));
+    }
+
+    // --- Dated Train-Run Operations, Bulk Run Cancellation & Least-Privilege Chart Manifest ---
+
+    @GetMapping("/schedules/{scheduleId}/operations")
+    @Operation(summary = "Inspect dated schedule operational state, delay/platform updates, and operational event history")
+    public ResponseEntity<AdminOpsDto.ScheduleOperationsResponse> getScheduleOperations(@PathVariable Long scheduleId) {
+        return ResponseEntity.ok(adminOperationsService.getScheduleOperations(scheduleId));
+    }
+
+    @PatchMapping("/schedules/{scheduleId}/operations")
+    @Operation(summary = "Update admin-entered dated train-run delay, platform override, reschedule time, or run status and notify travelers")
+    public ResponseEntity<AdminOpsDto.ScheduleOperationsResponse> updateScheduleOperations(
+            @PathVariable Long scheduleId,
+            @Valid @RequestBody AdminOpsDto.RunOperationRequest request,
+            @AuthenticationPrincipal CustomUserDetails adminUser) {
+        return ResponseEntity.ok(adminOperationsService.updateRunOperation(scheduleId, request, adminUser.getId()));
+    }
+
+    @GetMapping("/schedules/{scheduleId}/cancel-preview")
+    @Operation(summary = "Preview active/confirmed bookings and refundable amount for cancelling a dated train run")
+    public ResponseEntity<AdminOpsDto.BulkCancelPreviewResponse> previewBulkRunCancellation(
+            @PathVariable Long scheduleId) {
+        return ResponseEntity.ok(adminOperationsService.previewBulkRunCancellation(scheduleId));
+    }
+
+    @PostMapping("/schedules/{scheduleId}/cancel-run")
+    @Operation(summary = "Cancel a dated train run and execute idempotent bulk refunds for affected bookings")
+    public ResponseEntity<AdminOpsDto.BulkCancelExecutionResponse> executeBulkRunCancellation(
+            @PathVariable Long scheduleId,
+            @Valid @RequestBody AdminOpsDto.BulkCancelRunRequest request,
+            @AuthenticationPrincipal CustomUserDetails adminUser) {
+        return ResponseEntity.ok(adminOperationsService.executeBulkRunCancellation(scheduleId, request, adminUser.getId()));
+    }
+
+    @GetMapping("/schedules/{scheduleId}/manifest")
+    @Operation(summary = "View least-privilege masked reservation chart manifest for a dated schedule")
+    public ResponseEntity<AdminOpsDto.ScheduleManifestResponse> getScheduleManifest(@PathVariable Long scheduleId) {
+        return ResponseEntity.ok(adminOperationsService.getScheduleManifest(scheduleId));
+    }
+
+    @GetMapping("/schedules/{scheduleId}/manifest/export")
+    @Operation(summary = "Export least-privilege masked reservation chart manifest CSV (audited)")
+    public ResponseEntity<byte[]> exportScheduleManifestCsv(
+            @PathVariable Long scheduleId,
+            @AuthenticationPrincipal CustomUserDetails adminUser) {
+        byte[] csvBytes = adminOperationsService.exportScheduleManifestCsv(scheduleId, adminUser.getId());
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.parseMediaType("text/csv; charset=UTF-8"));
+        headers.setContentDispositionFormData("attachment", "RailGo_Manifest_Schedule_" + scheduleId + ".csv");
+        headers.setContentLength(csvBytes.length);
+        headers.setCacheControl(CacheControl.noStore().cachePrivate());
+        return ResponseEntity.ok().headers(headers).body(csvBytes);
+    }
+
+    // --- Immutable Admin Audit Logs ---
+
+    @GetMapping("/audit-logs")
+    @Operation(summary = "Query immutable append-only admin audit logs by action, entity type, actor, search query, or date range")
+    public ResponseEntity<AdminDto.AuditLogPageResponse> queryAuditLogs(
+            @RequestParam(value = "action", required = false) String action,
+            @RequestParam(value = "entityType", required = false) String entityType,
+            @RequestParam(value = "actorUserId", required = false) Long actorUserId,
+            @RequestParam(value = "query", required = false) String query,
+            @RequestParam(value = "from", required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam(value = "to", required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+            @RequestParam(value = "page", defaultValue = "0") int page,
+            @RequestParam(value = "size", defaultValue = "25") int size) {
+        return ResponseEntity.ok(adminAuditService.queryAuditLogs(action, entityType, actorUserId, query, from, to, page, size));
     }
 }
