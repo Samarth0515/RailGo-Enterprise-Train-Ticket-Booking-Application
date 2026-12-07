@@ -11,4 +11,5 @@ import java.util.List;
 public interface AdminReconciliationExceptionRepository extends JpaRepository<AdminReconciliationException, Long> {
     List<AdminReconciliationException> findAllByOrderByCreatedAtDesc();
     List<AdminReconciliationException> findByStatusOrderByCreatedAtDesc(ReconciliationStatus status);
+    long countByStatus(ReconciliationStatus status);
 }

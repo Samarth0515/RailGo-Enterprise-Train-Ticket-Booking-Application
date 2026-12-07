@@ -239,6 +239,11 @@ public class AdminTrainDto {
         private long availableSeats;
         private long bookedSeats;
         private boolean hasBookings;
+        private Integer delayMinutes;
+        private String platformOverride;
+        private String rescheduledDepartureTime;
+        private String operationalReason;
+        private boolean chartPrepared;
     }
 
     @Data

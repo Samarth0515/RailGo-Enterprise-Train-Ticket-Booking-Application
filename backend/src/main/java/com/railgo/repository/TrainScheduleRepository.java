@@ -2,6 +2,7 @@ package com.railgo.repository;
 
 import com.railgo.entity.Train;
 import com.railgo.entity.TrainSchedule;
+import com.railgo.entity.TrainStatus;
 import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
@@ -29,4 +30,12 @@ public interface TrainScheduleRepository extends JpaRepository<TrainSchedule, Lo
             @Param("minDate") LocalDate minDate,
             @Param("maxDate") LocalDate maxDate
     );
+
+    @Query("SELECT ts.train.id, ts.status, COUNT(ts) FROM TrainSchedule ts " +
+           "WHERE ts.journeyDate BETWEEN :fromDate AND :toDate GROUP BY ts.train.id, ts.status")
+    List<Object[]> aggregateScheduleCountsByTrainInRange(
+            @Param("fromDate") LocalDate fromDate,
+            @Param("toDate") LocalDate toDate);
+
+    long countByJourneyDateBetweenAndStatus(LocalDate fromDate, LocalDate toDate, TrainStatus status);
 }

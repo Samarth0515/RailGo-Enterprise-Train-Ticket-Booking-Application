@@ -75,4 +75,6 @@ public interface QueueEntryRepository extends JpaRepository<QueueEntry, Long> {
             @Param("coachType") CoachType coachType,
             @Param("quotaCode") QuotaCode quotaCode,
             @Param("queueType") QueueEntryType queueType);
+
+    long countByQueueTypeAndStatus(QueueEntryType queueType, QueueEntryStatus status);
 }

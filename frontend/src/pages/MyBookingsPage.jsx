@@ -490,6 +490,26 @@ export const MyBookingsPage = () => {
                   </div>
                 </div>
 
+                {b.operationalAdvisorySource === 'ADMIN_ENTERED' && (
+                  <div className={`px-3.5 py-2.5 rounded-2xl border text-xs flex flex-wrap items-center gap-2 ${
+                    b.runStatus === 'CANCELLED'
+                      ? 'bg-rose-50 border-rose-200 text-rose-800'
+                      : 'bg-amber-50 border-amber-200 text-amber-900'
+                  }`}>
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    <span className="font-black uppercase tracking-wider text-[10px] px-1.5 py-0.5 rounded bg-white/70 border border-current">
+                      Admin-entered update
+                    </span>
+                    <span className="font-semibold">
+                      {b.runStatus === 'CANCELLED' ? 'Train Run Cancelled. ' : ''}
+                      {b.delayMinutes > 0 ? `Delay: +${b.delayMinutes} min. ` : ''}
+                      {b.platformOverride ? `Platform: ${b.platformOverride}. ` : ''}
+                      {b.rescheduledDepartureTime ? `Revised Dep: ${b.rescheduledDepartureTime}. ` : ''}
+                      {b.operationalReason ? `Note: ${b.operationalReason}` : ''}
+                    </span>
+                  </div>
+                )}
+
                 <div className="grid grid-cols-1 sm:grid-cols-3 items-center py-2 gap-4">
                   <div>
                     <span className="text-xl font-black text-slate-900">{b.departureTime}</span>

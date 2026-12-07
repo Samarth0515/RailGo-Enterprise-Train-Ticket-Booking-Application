@@ -211,6 +211,12 @@ public class TrainSearchService {
 
             List<TrainDto.TrainStopDto> stopDtos = routeStops.stream().map(this::mapStopToDto).toList();
 
+            boolean hasAdvisory = (schedule.getDelayMinutes() != null && schedule.getDelayMinutes() > 0)
+                    || (schedule.getPlatformOverride() != null && !schedule.getPlatformOverride().isBlank())
+                    || (schedule.getRescheduledDepartureTime() != null && !schedule.getRescheduledDepartureTime().isBlank())
+                    || (schedule.getOperationalReason() != null && !schedule.getOperationalReason().isBlank())
+                    || schedule.getStatus() == TrainStatus.CANCELLED;
+
             results.add(TrainDto.SearchResult.builder()
                     .scheduleId(schedule.getId())
                     .trainId(train.getId())
@@ -239,6 +245,13 @@ public class TrainSearchService {
                     .routeVersion(schedule.getRouteVersion())
                     .runsOnDays(train.getRunsOnDays())
                     .chartPrepared(Boolean.TRUE.equals(schedule.getChartPrepared()))
+                    .runStatus(schedule.getStatus())
+                    .delayMinutes(schedule.getDelayMinutes() != null ? schedule.getDelayMinutes() : 0)
+                    .platformOverride(schedule.getPlatformOverride())
+                    .rescheduledDepartureTime(schedule.getRescheduledDepartureTime())
+                    .operationalReason(schedule.getOperationalReason())
+                    .operationalUpdatedAt(schedule.getOperationalUpdatedAt())
+                    .operationalAdvisorySource(hasAdvisory ? "ADMIN_ENTERED" : null)
                     .routeStops(stopDtos)
                     .classes(classOptions)
                     .build());

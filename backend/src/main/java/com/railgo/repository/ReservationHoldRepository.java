@@ -34,6 +34,9 @@ public interface ReservationHoldRepository extends JpaRepository<ReservationHold
     @Query("SELECT rh FROM ReservationHold rh WHERE rh.id = :id")
     Optional<ReservationHold> findWithLockById(@Param("id") Long id);
 
+    @Query("SELECT rh.id FROM ReservationHold rh WHERE rh.trainSchedule.id = :scheduleId AND rh.status = :status")
+    List<Long> findIdsByScheduleIdAndStatus(@Param("scheduleId") Long scheduleId, @Param("status") HoldStatus status);
+
     @Query("SELECT COALESCE(SUM(rh.seatCount), 0) FROM ReservationHold rh " +
            "WHERE rh.trainSchedule = :schedule " +
            "AND rh.coachType = :coachType " +
@@ -49,4 +52,10 @@ public interface ReservationHoldRepository extends JpaRepository<ReservationHold
             @Param("fromSeq") int fromSeq,
             @Param("toSeq") int toSeq,
             @Param("now") Instant now);
+
+    @Query("SELECT rh.status, COUNT(rh) FROM ReservationHold rh " +
+           "WHERE rh.createdAt >= :fromInst AND rh.createdAt <= :toInst GROUP BY rh.status")
+    List<Object[]> countGroupedByStatusInRange(
+            @Param("fromInst") Instant fromInst,
+            @Param("toInst") Instant toInst);
 }

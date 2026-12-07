@@ -17,6 +17,7 @@ import { AdminTrainsPage } from './pages/admin/AdminTrainsPage';
 import { AdminBookingsPage } from './pages/admin/AdminBookingsPage';
 import { AdminStationsPage } from './pages/admin/AdminStationsPage';
 import { AdminUsersPage } from './pages/admin/AdminUsersPage';
+import { AdminAuditLogsPage } from './pages/admin/AdminAuditLogsPage';
 import { useAuth } from './context/AuthContext';
 
 // Protected route wrapper for authenticated users
@@ -195,6 +196,14 @@ export default function App() {
         element={
           <AdminRoute>
             <AdminUsersPage />
+          </AdminRoute>
+        }
+      />
+      <Route
+        path="/admin/audit-logs"
+        element={
+          <AdminRoute>
+            <AdminAuditLogsPage />
           </AdminRoute>
         }
       />

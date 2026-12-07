@@ -909,7 +909,7 @@ public class BookingService {
                 .orElseThrow(() -> new ResourceNotFoundException("Booking not found with PNR: " + pnr));
 
         Instant nowInstant = railwayTimeSupport.nowInstant();
-        CancellationQuote quote = computeCancellationQuote(booking, passengerIds, true, nowInstant);
+        CancellationQuote quote = computeCancellationQuote(booking, passengerIds, true, false, nowInstant);
 
         List<BookingDto.PassengerResponse> eligiblePax = quote.activePassengers().stream()
                 .map(this::toPassengerResponse)
@@ -947,7 +947,7 @@ public class BookingService {
             BookingDto.CancelBookingRequest request,
             String headerIdempotencyKey,
             Long userId) {
-        return executeCancellationWithExternalRefund(pnr, request, headerIdempotencyKey, userId, false);
+        return executeCancellationWithExternalRefund(pnr, request, headerIdempotencyKey, userId, false, false, false);
     }
 
     public BookingDto.CancelBookingResponse cancelBookingAsAdmin(String pnr, Long adminUserId) {
@@ -959,7 +959,26 @@ public class BookingService {
             BookingDto.CancelBookingRequest request,
             Long adminUserId) {
         log.info("Admin userId={} initiated cancellation for booking PNR={}", adminUserId, pnr);
-        return executeCancellationWithExternalRefund(pnr, request, null, adminUserId, true);
+        return executeCancellationWithExternalRefund(pnr, request, null, adminUserId, true, false, false);
+    }
+
+    public BookingDto.CancelBookingResponse cancelBookingForRunCancellation(
+            String pnr,
+            String reason,
+            boolean waiveFee,
+            String idempotencyKey,
+            Long adminUserId) {
+        BookingDto.CancelBookingRequest req = BookingDto.CancelBookingRequest.builder()
+                .reason(reason)
+                .idempotencyKey(idempotencyKey)
+                .build();
+        return executeCancellationWithExternalRefund(pnr, req, idempotencyKey, adminUserId, true, waiveFee, true);
+    }
+
+    @Transactional(readOnly = true)
+    public long computeRemainingRefundableMinor(Booking booking, boolean waiveFee) {
+        CancellationQuote quote = computeCancellationQuote(booking, null, false, waiveFee, railwayTimeSupport.nowInstant());
+        return quote.eligible() ? quote.refundMinor() : 0L;
     }
 
     private BookingDto.CancelBookingResponse executeCancellationWithExternalRefund(
@@ -967,7 +986,9 @@ public class BookingService {
             BookingDto.CancelBookingRequest request,
             String headerIdempotencyKey,
             Long actorUserId,
-            boolean isAdmin) {
+            boolean isAdmin,
+            boolean waiveFee,
+            boolean skipQueuePromotion) {
 
         String bodyIdem = request != null ? request.getIdempotencyKey() : null;
         String idemKey = resolveIdempotencyKey(headerIdempotencyKey, bodyIdem);
@@ -987,7 +1008,8 @@ public class BookingService {
         PendingCancellationContext pending;
         try {
             pending = deadlockRetryHelper.executeWithDeadlockRetry(() ->
-                    requiresNewTx.execute(tx -> prepareCancellationInTx(pnr, requestedPaxIds, reason, idemKey, actorUserId, isAdmin))
+                    requiresNewTx.execute(tx -> prepareCancellationInTx(
+                            pnr, requestedPaxIds, reason, idemKey, actorUserId, isAdmin, waiveFee, skipQueuePromotion))
             );
         } catch (DataIntegrityViolationException ex) {
             if (idemKey != null) {
@@ -1022,7 +1044,9 @@ public class BookingService {
             String reason,
             String idemKey,
             Long actorUserId,
-            boolean isAdmin) {
+            boolean isAdmin,
+            boolean waiveFee,
+            boolean skipQueuePromotion) {
 
         // Lock TrainSchedule FIRST (canonical deadlock-free lock order: Schedule -> Booking -> SeatLegs -> Queue)
         Booking preLookup = isAdmin
@@ -1042,7 +1066,7 @@ public class BookingService {
         Instant nowInstant = railwayTimeSupport.nowInstant();
         LocalDateTime nowLocal = railwayTimeSupport.nowDateTime();
 
-        CancellationQuote quote = computeCancellationQuote(booking, requestedPaxIds, !isAdmin, nowInstant);
+        CancellationQuote quote = computeCancellationQuote(booking, requestedPaxIds, !isAdmin, waiveFee, nowInstant);
         if (!quote.eligible()) {
             if (booking.getStatus() == BookingStatus.CANCELLED) {
                 throw new ConflictException(quote.eligibilityReason());
@@ -1093,9 +1117,9 @@ public class BookingService {
             pax.setRefundId(refundId);
         }
 
-        // Promote eligible RAC / WL queue entries immediately on released seats
+        // Promote eligible RAC / WL queue entries immediately on released seats (unless whole run was cancelled)
         int promotedCount = 0;
-        if (!legsToRelease.isEmpty()) {
+        if (!legsToRelease.isEmpty() && !skipQueuePromotion) {
             promotedCount = reservationQueueService.promoteEligibleEntriesForScheduleLocked(
                     lockedSchedule, booking.getCoachType(), booking.getQuotaCode(), nowInstant, false);
         }
@@ -1275,6 +1299,7 @@ public class BookingService {
             Booking booking,
             List<Long> requestedPassengerIds,
             boolean enforceCutoff,
+            boolean waiveFee,
             Instant nowInstant) {
 
         Instant depInstant = booking.getDepartureInstant();
@@ -1351,8 +1376,9 @@ public class BookingService {
         int selectedCount = selectedPassengers.size();
         boolean fullCancellation = selectedCount == activePassengers.size();
 
-        long wholeBookingFeeMinor = FareService.toMinorUnits(
-                BigDecimal.valueOf(fareService.getCancellationFee(booking.getCoachType())));
+        long wholeBookingFeeMinor = waiveFee
+                ? 0L
+                : FareService.toMinorUnits(BigDecimal.valueOf(fareService.getCancellationFee(booking.getCoachType())));
         List<Refund> existingRefunds = refundRepository.findByBookingOrderByCreatedAtDesc(booking);
         long alreadyFeesMinor = existingRefunds.stream()
                 .filter(r -> r.getStatus() != RefundStatus.FAILED)
@@ -1714,10 +1740,17 @@ public class BookingService {
         String tripCategory = classifyTripCategory(b, arrTime, railwayTimeSupport.nowInstant());
         List<BookingDto.TimelineEvent> timeline = buildBookingTimeline(b, latestOrder, refunds);
 
+        TrainSchedule sched = b.getTrainSchedule();
+        boolean hasRunAdvisory = (sched.getDelayMinutes() != null && sched.getDelayMinutes() > 0)
+                || (sched.getPlatformOverride() != null && !sched.getPlatformOverride().isBlank())
+                || (sched.getRescheduledDepartureTime() != null && !sched.getRescheduledDepartureTime().isBlank())
+                || (sched.getOperationalReason() != null && !sched.getOperationalReason().isBlank())
+                || sched.getStatus() == TrainStatus.CANCELLED;
+
         return BookingDto.BookingResponse.builder()
                 .bookingId(b.getId())
                 .pnr(b.getPnr())
-                .scheduleId(b.getTrainSchedule().getId())
+                .scheduleId(sched.getId())
                 .trainNumber(trainNumber)
                 .trainName(trainName)
                 .coachType(b.getCoachType())
@@ -1729,7 +1762,7 @@ public class BookingService {
                 .toStationName(toName)
                 .arrivalTime(arrTime)
                 .journeyDate(displayBoardingDate)
-                .originServiceDate(b.getTrainSchedule().getJourneyDate())
+                .originServiceDate(sched.getJourneyDate())
                 .boardingDate(displayBoardingDate)
                 .arrivalDate(b.getArrivalDate() != null ? b.getArrivalDate() : displayBoardingDate)
                 .fromStopNumber(b.getFromStopNumber())
@@ -1742,7 +1775,15 @@ public class BookingService {
                 .supportReference("RG-SUP-" + b.getPnr())
                 .verificationToken(b.getVerificationToken())
                 .quotaCode(b.getQuotaCode() != null ? b.getQuotaCode() : QuotaCode.GENERAL)
-                .chartPrepared(Boolean.TRUE.equals(b.getTrainSchedule().getChartPrepared()))
+                .chartPrepared(Boolean.TRUE.equals(sched.getChartPrepared()))
+                .runStatus(sched.getStatus() != null ? sched.getStatus().name() : null)
+                .delayMinutes(sched.getDelayMinutes() != null ? sched.getDelayMinutes() : 0)
+                .platformOverride(sched.getPlatformOverride())
+                .rescheduledDepartureTime(sched.getRescheduledDepartureTime())
+                .operationalReason(sched.getOperationalReason())
+                .operationalEffectiveAt(sched.getOperationalEffectiveAt())
+                .operationalUpdatedAt(sched.getOperationalUpdatedAt())
+                .operationalAdvisorySource(hasRunAdvisory ? "ADMIN_ENTERED" : null)
                 .baseFare(b.getBaseFare())
                 .reservationFee(b.getReservationFee())
                 .gst(b.getGst())

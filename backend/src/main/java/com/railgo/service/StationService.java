@@ -24,7 +24,7 @@ public class StationService {
     private final TrainRepository trainRepository;
     private final TrainStopRepository trainStopRepository;
     private final BookingRepository bookingRepository;
-    private final AdminAuditLogRepository adminAuditLogRepository;
+    private final AdminAuditService adminAuditService;
 
     @Transactional(readOnly = true)
     public List<StationDto> getAllStations() {
@@ -154,13 +154,7 @@ public class StationService {
         if (actorUserId == null) {
             return;
         }
-        adminAuditLogRepository.save(AdminAuditLog.builder()
-                .actorUserId(actorUserId)
-                .action(action)
-                .entityType("STATION")
-                .entityId(entityId)
-                .summary(summary)
-                .build());
+        adminAuditService.recordAudit(actorUserId, action, "STATION", entityId, summary);
     }
 
     private StationDto mapToDto(Station station, boolean includeRefCount) {

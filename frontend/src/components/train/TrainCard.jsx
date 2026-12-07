@@ -138,6 +138,22 @@ export const TrainCard = ({ trainResult }) => {
         </button>
       </div>
 
+      {trainResult.operationalAdvisorySource === 'ADMIN_ENTERED' && (
+        <div className="mt-3 px-3.5 py-2 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex flex-wrap items-center justify-between gap-2">
+          <div className="font-semibold">
+            <span className="font-black uppercase tracking-wider text-[10px] bg-amber-200/80 text-amber-900 px-1.5 py-0.5 rounded mr-2">
+              Admin-entered update
+            </span>
+            {trainResult.delayMinutes > 0 && <span className="mr-3">Delay: +{trainResult.delayMinutes} min</span>}
+            {trainResult.platformOverride && <span className="mr-3">Platform: {trainResult.platformOverride}</span>}
+            {trainResult.rescheduledDepartureTime && (
+              <span className="mr-3">Revised Dep: {trainResult.rescheduledDepartureTime}</span>
+            )}
+            {trainResult.operationalReason && <span className="text-amber-800">({trainResult.operationalReason})</span>}
+          </div>
+        </div>
+      )}
+
       {/* Timing and Route Progression */}
       <div className="py-5 grid grid-cols-1 md:grid-cols-12 items-center gap-4">
         {/* Origin */}
