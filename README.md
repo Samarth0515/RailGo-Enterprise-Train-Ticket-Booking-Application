@@ -29,6 +29,7 @@ For full audit details, endpoint inventory, and phase tracking, see:
 - [`docs/api-docs.md`](docs/api-docs.md)
 - [`docs/phase-status.md`](docs/phase-status.md)
 - [`docs/test-matrix.md`](docs/test-matrix.md)
+- [`docs/qa-security-performance-report.md`](docs/qa-security-performance-report.md)
 
 ---
 
@@ -119,12 +120,14 @@ npm run dev
 cd backend
 mvn test
 ```
-Runs unit and integration tests (`FareServiceTest`, `ConfigurationSecurityTest`, `PassengerIsolationSecurityTest`, `AdminFleetManagementTest`, `SegmentInventoryAndDateSearchTest`, `ReservationConcurrencyAndHoldsTest`, `PaymentAndCancellationLifecycleTest`, `ReservationQueueAndQuotaTest`, `PassengerLifecycleAndNotificationsTest`, `RailwayOperationsAndAnalyticsTest`) under the `test` profile.
+Runs unit and integration tests (`FareServiceTest`, `ConfigurationSecurityTest`, `PassengerIsolationSecurityTest`, `SecurityThreatAndApiContractTest`, `MySqlFlywayAndTransactionIntegrationTest`, `AdminFleetManagementTest`, `SegmentInventoryAndDateSearchTest`, `ReservationConcurrencyAndHoldsTest`, `PaymentAndCancellationLifecycleTest`, `ReservationQueueAndQuotaTest`, `PassengerLifecycleAndNotificationsTest`, `RailwayOperationsAndAnalyticsTest`) under the `test` profile (Testcontainers executes `MySqlFlywayAndTransactionIntegrationTest` against `mysql:8.0` when Docker is available).
 
-### Frontend Build
+### Frontend Tests, E2E & Build
 ```bash
 cd frontend
 npm ci
+npm test           # Vitest + React Testing Library unit/component tests
+npm run test:e2e   # Playwright Chromium browser smoke tests (requires live backend & dev server)
 npm run build
 ```
 

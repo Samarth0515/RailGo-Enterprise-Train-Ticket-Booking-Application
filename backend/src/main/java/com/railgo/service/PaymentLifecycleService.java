@@ -655,10 +655,10 @@ public class PaymentLifecycleService {
         }
 
         // Canonical lock order: TrainSchedule FIRST -> PaymentOrder -> Booking -> Hold / Legs / Queue
-        PaymentOrder preLookupOrder = paymentOrderRepository.findByProviderOrderId(providerOrderId)
+        Long scheduleId = paymentOrderRepository.findScheduleIdByProviderOrderId(providerOrderId)
                 .orElseThrow(() -> new ResourceNotFoundException("Payment order not found for providerOrderId: " + providerOrderId));
-        TrainSchedule lockedSchedule = trainScheduleRepository.findWithLockById(preLookupOrder.getBooking().getTrainSchedule().getId())
-                .orElseThrow(() -> new ResourceNotFoundException("Schedule not found for order: " + preLookupOrder.getOrderId()));
+        TrainSchedule lockedSchedule = trainScheduleRepository.findWithLockById(scheduleId)
+                .orElseThrow(() -> new ResourceNotFoundException("Schedule not found for providerOrderId: " + providerOrderId));
 
         PaymentOrder order = paymentOrderRepository.findWithLockByProviderOrderId(providerOrderId)
                 .orElseThrow(() -> new ResourceNotFoundException("Payment order not found for providerOrderId: " + providerOrderId));
