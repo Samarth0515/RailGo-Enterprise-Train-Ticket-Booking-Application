@@ -82,8 +82,17 @@ public class SecurityConfig {
                 )
                 .authorizeHttpRequests(auth -> {
                     auth.requestMatchers(HttpMethod.GET, "/api/auth/csrf").permitAll();
-                    auth.requestMatchers(HttpMethod.POST, "/api/auth/register", "/api/auth/login", "/api/auth/refresh", "/api/auth/logout").permitAll();
+                    auth.requestMatchers(HttpMethod.POST,
+                            "/api/auth/register",
+                            "/api/auth/login",
+                            "/api/auth/refresh",
+                            "/api/auth/logout",
+                            "/api/auth/forgot-password",
+                            "/api/auth/reset-password",
+                            "/api/auth/verify-email").permitAll();
                     auth.requestMatchers(HttpMethod.GET, "/api/auth/me").authenticated();
+                    auth.requestMatchers(HttpMethod.POST, "/api/auth/logout-all", "/api/auth/request-email-verification").authenticated();
+                    auth.requestMatchers(HttpMethod.GET, "/api/tickets/verify/**").permitAll();
                     auth.requestMatchers(HttpMethod.GET, "/api/stations/**").permitAll();
                     auth.requestMatchers(HttpMethod.GET, "/api/trains/**").permitAll();
                     if (swaggerEnabled) {

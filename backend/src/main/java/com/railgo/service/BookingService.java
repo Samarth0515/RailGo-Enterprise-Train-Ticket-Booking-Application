@@ -26,6 +26,8 @@ import java.security.SecureRandom;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.ZonedDateTime;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -752,6 +754,153 @@ public class BookingService {
         return bookings.stream()
                 .map(this::toBookingResponse)
                 .collect(Collectors.toList());
+    }
+
+    @Transactional(readOnly = true)
+    public BookingDto.TripPageResponse getUserBookingsPaged(
+            Long userId,
+            String tab,
+            String query,
+            int page,
+            int size) {
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("User not found with id: " + userId));
+
+        List<BookingDto.BookingResponse> allResponses = bookingRepository.findByUserOrderByBookingDateDesc(user).stream()
+                .map(this::toBookingResponse)
+                .toList();
+
+        String normalizedQuery = query == null ? "" : query.trim().toLowerCase();
+        List<BookingDto.BookingResponse> searchMatched = normalizedQuery.isEmpty()
+                ? allResponses
+                : allResponses.stream().filter(b -> matchesTripQuery(b, normalizedQuery)).toList();
+
+        long upcomingCount = searchMatched.stream().filter(b -> "UPCOMING".equals(b.getTripCategory())).count();
+        long completedCount = searchMatched.stream().filter(b -> "COMPLETED".equals(b.getTripCategory())).count();
+        long pendingCount = searchMatched.stream().filter(b -> "PENDING".equals(b.getTripCategory())).count();
+        long cancelledCount = searchMatched.stream().filter(b -> "CANCELLED".equals(b.getTripCategory())).count();
+        long allCount = searchMatched.size();
+
+        String normalizedTab = tab == null ? "ALL" : tab.trim().toUpperCase();
+        List<BookingDto.BookingResponse> filtered = "ALL".equals(normalizedTab)
+                ? searchMatched
+                : searchMatched.stream().filter(b -> normalizedTab.equals(b.getTripCategory())).toList();
+
+        int boundedSize = Math.max(1, Math.min(size, 50));
+        int boundedPage = Math.max(0, page);
+        int fromIndex = Math.min(boundedPage * boundedSize, filtered.size());
+        int toIndex = Math.min(fromIndex + boundedSize, filtered.size());
+        int totalPages = filtered.isEmpty() ? 0 : (int) Math.ceil((double) filtered.size() / boundedSize);
+
+        return BookingDto.TripPageResponse.builder()
+                .items(filtered.subList(fromIndex, toIndex))
+                .page(boundedPage)
+                .size(boundedSize)
+                .totalElements(filtered.size())
+                .totalPages(totalPages)
+                .allCount(allCount)
+                .upcomingCount(upcomingCount)
+                .completedCount(completedCount)
+                .pendingCount(pendingCount)
+                .cancelledCount(cancelledCount)
+                .build();
+    }
+
+    @Transactional
+    public BookingDto.TicketVerificationResponse verifyTicketToken(String rawToken, Long actorUserId) {
+        String sanitizedToken = rawToken == null ? "" : rawToken.trim();
+        String tokenRef = sanitizedToken.isEmpty()
+                ? "EMPTY"
+                : sanitizedToken.substring(0, Math.min(12, sanitizedToken.length()));
+
+        if (sanitizedToken.isEmpty()) {
+            auditEventRepository.save(BookingAuditEvent.builder()
+                    .actorUserId(actorUserId != null ? actorUserId : 0L)
+                    .entityType("TICKET_VERIFY")
+                    .entityRef(tokenRef)
+                    .fromState("VERIFY")
+                    .toState("INVALID")
+                    .summary("Empty verification token rejected")
+                    .createdAt(railwayTimeSupport.nowInstant())
+                    .build());
+            return BookingDto.TicketVerificationResponse.builder()
+                    .valid(false)
+                    .note("Verification token is missing")
+                    .build();
+        }
+
+        Optional<Booking> matched = bookingRepository.findByVerificationToken(sanitizedToken);
+        if (matched.isEmpty()) {
+            auditEventRepository.save(BookingAuditEvent.builder()
+                    .actorUserId(actorUserId != null ? actorUserId : 0L)
+                    .entityType("TICKET_VERIFY")
+                    .entityRef(tokenRef)
+                    .fromState("VERIFY")
+                    .toState("INVALID")
+                    .summary("Unrecognized ticket verification token lookup")
+                    .createdAt(railwayTimeSupport.nowInstant())
+                    .build());
+            return BookingDto.TicketVerificationResponse.builder()
+                    .valid(false)
+                    .note("Verification token not recognized")
+                    .build();
+        }
+
+        Booking b = matched.get();
+        auditEventRepository.save(BookingAuditEvent.builder()
+                .actorUserId(actorUserId != null ? actorUserId : 0L)
+                .entityType("TICKET_VERIFY")
+                .entityRef(b.getPnr())
+                .fromState("VERIFY")
+                .toState(b.getStatus().name())
+                .summary("Ticket QR verification lookup for PNR " + b.getPnr())
+                .createdAt(railwayTimeSupport.nowInstant())
+                .build());
+
+        List<String> allocationStatuses = b.getPassengers().stream()
+                .map(p -> {
+                    ReservationStatus res = p.getReservationStatus() != null ? p.getReservationStatus() : ReservationStatus.CNF;
+                    if (p.getStatus() == BookingStatus.CANCELLED) return "CANCELLED";
+                    if (p.getAllocatedCoach() != null && p.getAllocatedSeatNumber() != null) {
+                        return res.name() + " " + p.getAllocatedCoach() + "-" + p.getAllocatedSeatNumber();
+                    }
+                    if (p.getCurrentQueuePosition() != null) {
+                        return res.name() + " " + p.getCurrentQueuePosition();
+                    }
+                    return res.name();
+                })
+                .toList();
+
+        return BookingDto.TicketVerificationResponse.builder()
+                .valid(true)
+                .status(b.getStatus())
+                .pnr(b.getPnr())
+                .trainNumber(b.getSnapshotTrainNumber() != null ? b.getSnapshotTrainNumber() : b.getTrainSchedule().getTrain().getTrainNumber())
+                .trainName(b.getSnapshotTrainName() != null ? b.getSnapshotTrainName() : b.getTrainSchedule().getTrain().getTrainName())
+                .fromStationCode(b.getSnapshotFromStationCode() != null ? b.getSnapshotFromStationCode() : b.getFromStation().getCode())
+                .toStationCode(b.getSnapshotToStationCode() != null ? b.getSnapshotToStationCode() : b.getToStation().getCode())
+                .boardingDate(b.getBoardingDate() != null ? b.getBoardingDate() : b.getJourneyDate())
+                .arrivalDate(b.getArrivalDate() != null ? b.getArrivalDate() : (b.getBoardingDate() != null ? b.getBoardingDate() : b.getJourneyDate()))
+                .classCode(b.getCoachType().getCode())
+                .quotaCode(b.getQuotaCode() != null ? b.getQuotaCode() : QuotaCode.GENERAL)
+                .passengerCount(b.getPassengers() != null ? b.getPassengers().size() : 0)
+                .allocationStatuses(allocationStatuses)
+                .note("Demo verification summary (no passenger PII exposed)")
+                .build();
+    }
+
+    private boolean matchesTripQuery(BookingDto.BookingResponse b, String q) {
+        return containsIgnoreCase(b.getPnr(), q)
+                || containsIgnoreCase(b.getTrainNumber(), q)
+                || containsIgnoreCase(b.getTrainName(), q)
+                || containsIgnoreCase(b.getFromStationCode(), q)
+                || containsIgnoreCase(b.getFromStationName(), q)
+                || containsIgnoreCase(b.getToStationCode(), q)
+                || containsIgnoreCase(b.getToStationName(), q);
+    }
+
+    private boolean containsIgnoreCase(String value, String lowerQuery) {
+        return value != null && value.toLowerCase().contains(lowerQuery);
     }
 
     @Transactional(readOnly = true)
@@ -1562,6 +1711,8 @@ public class BookingService {
         String toName = b.getSnapshotToStationName() != null ? b.getSnapshotToStationName() : b.getToStation().getName();
 
         LocalDate displayBoardingDate = b.getBoardingDate() != null ? b.getBoardingDate() : b.getJourneyDate();
+        String tripCategory = classifyTripCategory(b, arrTime, railwayTimeSupport.nowInstant());
+        List<BookingDto.TimelineEvent> timeline = buildBookingTimeline(b, latestOrder, refunds);
 
         return BookingDto.BookingResponse.builder()
                 .bookingId(b.getId())
@@ -1587,6 +1738,9 @@ public class BookingService {
                 .arrivalInstant(b.getArrivalInstant())
                 .bookingDate(b.getBookingDate())
                 .status(b.getStatus())
+                .tripCategory(tripCategory)
+                .supportReference("RG-SUP-" + b.getPnr())
+                .verificationToken(b.getVerificationToken())
                 .quotaCode(b.getQuotaCode() != null ? b.getQuotaCode() : QuotaCode.GENERAL)
                 .chartPrepared(Boolean.TRUE.equals(b.getTrainSchedule().getChartPrepared()))
                 .baseFare(b.getBaseFare())
@@ -1605,7 +1759,84 @@ public class BookingService {
                 .payment(paymentSummary)
                 .paymentOrder(orderResponse)
                 .refunds(refundResponses)
+                .timeline(timeline)
                 .build();
+    }
+
+    private String classifyTripCategory(Booking b, String arrTime, Instant nowInstant) {
+        if (b.getStatus() == BookingStatus.PENDING) {
+            return "PENDING";
+        }
+        if (b.getStatus() == BookingStatus.CANCELLED || b.getStatus() == BookingStatus.EXPIRED) {
+            return "CANCELLED";
+        }
+        Instant effectiveArrival = b.getArrivalInstant();
+        if (effectiveArrival == null) {
+            LocalDate arrDate = b.getArrivalDate() != null
+                    ? b.getArrivalDate()
+                    : (b.getBoardingDate() != null ? b.getBoardingDate() : b.getJourneyDate());
+            if (arrDate != null) {
+                LocalTime parsedArr = LocalTime.of(23, 59);
+                if (arrTime != null && arrTime.matches("\\d{2}:\\d{2}")) {
+                    parsedArr = LocalTime.parse(arrTime);
+                }
+                effectiveArrival = ZonedDateTime.of(arrDate, parsedArr, railwayTimeSupport.railwayZone()).toInstant();
+            }
+        }
+        if (effectiveArrival != null && nowInstant.isAfter(effectiveArrival)) {
+            return "COMPLETED";
+        }
+        return "UPCOMING";
+    }
+
+    private List<BookingDto.TimelineEvent> buildBookingTimeline(
+            Booking b,
+            PaymentOrder latestOrder,
+            List<Refund> refunds) {
+        List<BookingDto.TimelineEvent> events = new ArrayList<>();
+        if (b.getBookingDate() != null) {
+            events.add(BookingDto.TimelineEvent.builder()
+                    .eventType("BOOKING_CREATED")
+                    .fromState(null)
+                    .toState("PENDING")
+                    .summary("Reservation initiated for PNR " + b.getPnr())
+                    .timestamp(b.getBookingDate().atZone(railwayTimeSupport.railwayZone()).toInstant())
+                    .build());
+        }
+        for (BookingAuditEvent audit : auditEventRepository.findByEntityRefOrderByCreatedAtAsc(b.getPnr())) {
+            if ("TICKET_VERIFY".equals(audit.getEntityType())) {
+                continue;
+            }
+            events.add(BookingDto.TimelineEvent.builder()
+                    .eventType(audit.getEntityType())
+                    .fromState(audit.getFromState())
+                    .toState(audit.getToState())
+                    .summary(audit.getSummary())
+                    .timestamp(audit.getCreatedAt())
+                    .build());
+        }
+        if (latestOrder != null && latestOrder.getCapturedAt() != null) {
+            events.add(BookingDto.TimelineEvent.builder()
+                    .eventType("PAYMENT_CAPTURED")
+                    .fromState("PENDING")
+                    .toState("CAPTURED")
+                    .summary("Payment captured (" + latestOrder.getPaymentMethod() + " • " + latestOrder.getOrderId() + ")")
+                    .timestamp(latestOrder.getCapturedAt())
+                    .build());
+        }
+        if (refunds != null) {
+            for (Refund r : refunds) {
+                events.add(BookingDto.TimelineEvent.builder()
+                        .eventType("REFUND_" + r.getStatus().name())
+                        .fromState(null)
+                        .toState(r.getStatus().name())
+                        .summary("Refund " + r.getRefundId() + ": ₹" + Math.round(FareService.minorToMajorDouble(r.getAmountMinor())) + " (" + r.getStatus().name() + ")")
+                        .timestamp(r.getCompletedAt() != null ? r.getCompletedAt() : r.getCreatedAt())
+                        .build());
+            }
+        }
+        events.sort(Comparator.comparing(BookingDto.TimelineEvent::getTimestamp, Comparator.nullsLast(Comparator.naturalOrder())));
+        return events;
     }
 
     private static class HoldExpiredInternalException extends RuntimeException {

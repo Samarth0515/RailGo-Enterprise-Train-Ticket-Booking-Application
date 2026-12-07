@@ -112,6 +112,9 @@ public class BookingDto {
         private Instant arrivalInstant;
         private LocalDateTime bookingDate;
         private BookingStatus status;
+        private String tripCategory;
+        private String supportReference;
+        private String verificationToken;
         private QuotaCode quotaCode;
         private Boolean chartPrepared;
 
@@ -132,6 +135,57 @@ public class BookingDto {
         private PaymentSummary payment;
         private PaymentDto.PaymentOrderResponse paymentOrder;
         private List<PaymentDto.RefundRecordResponse> refunds;
+        private List<TimelineEvent> timeline;
+    }
+
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    @Builder
+    public static class TimelineEvent {
+        private String eventType;
+        private String fromState;
+        private String toState;
+        private String summary;
+        private Instant timestamp;
+    }
+
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    @Builder
+    public static class TripPageResponse {
+        private List<BookingResponse> items;
+        private int page;
+        private int size;
+        private long totalElements;
+        private int totalPages;
+        private long allCount;
+        private long upcomingCount;
+        private long completedCount;
+        private long pendingCount;
+        private long cancelledCount;
+    }
+
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    @Builder
+    public static class TicketVerificationResponse {
+        private boolean valid;
+        private BookingStatus status;
+        private String pnr;
+        private String trainNumber;
+        private String trainName;
+        private String fromStationCode;
+        private String toStationCode;
+        private LocalDate boardingDate;
+        private LocalDate arrivalDate;
+        private String classCode;
+        private QuotaCode quotaCode;
+        private int passengerCount;
+        private List<String> allocationStatuses;
+        private String note;
     }
 
     @Data

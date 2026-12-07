@@ -75,4 +75,36 @@ export const authService = {
       broadcastAuthEvent('LOGOUT', null);
     }
   },
+
+  async logoutAll() {
+    try {
+      await ensureCsrfToken();
+      await api.post('/auth/logout-all', {});
+    } finally {
+      clearAccessToken();
+      purgeLegacyBrowserStorage();
+      purgeAllBookingDrafts();
+      broadcastAuthEvent('LOGOUT', null);
+    }
+  },
+
+  async forgotPassword(email) {
+    const res = await api.post('/auth/forgot-password', { email });
+    return res.data;
+  },
+
+  async resetPassword(token, newPassword) {
+    const res = await api.post('/auth/reset-password', { token, newPassword });
+    return res.data;
+  },
+
+  async requestEmailVerification() {
+    const res = await api.post('/auth/request-email-verification', {});
+    return res.data;
+  },
+
+  async verifyEmail(token) {
+    const res = await api.post('/auth/verify-email', { token });
+    return res.data;
+  },
 };

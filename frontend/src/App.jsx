@@ -11,6 +11,7 @@ import { MyBookingsPage } from './pages/MyBookingsPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { LoginPage } from './pages/LoginPage';
 import { RegisterPage } from './pages/RegisterPage';
+import { AccountRecoveryPage } from './pages/AccountRecoveryPage';
 import { AdminDashboardPage } from './pages/admin/AdminDashboardPage';
 import { AdminTrainsPage } from './pages/admin/AdminTrainsPage';
 import { AdminBookingsPage } from './pages/admin/AdminBookingsPage';
@@ -128,6 +129,30 @@ export default function App() {
         element={
           <MainLayout>
             <RegisterPage />
+          </MainLayout>
+        }
+      />
+      <Route
+        path="/forgot-password"
+        element={
+          <MainLayout>
+            <AccountRecoveryPage mode="FORGOT" />
+          </MainLayout>
+        }
+      />
+      <Route
+        path="/reset-password"
+        element={
+          <MainLayout>
+            <AccountRecoveryPage mode="RESET" />
+          </MainLayout>
+        }
+      />
+      <Route
+        path="/verify-email"
+        element={
+          <MainLayout>
+            <AccountRecoveryPage mode="VERIFY_EMAIL" />
           </MainLayout>
         }
       />

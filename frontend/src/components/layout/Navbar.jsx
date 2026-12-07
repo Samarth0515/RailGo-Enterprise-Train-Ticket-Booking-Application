@@ -25,13 +25,18 @@ export const Navbar = () => {
   const dropdownRef = useRef(null);
 
   useEffect(() => {
-    if (isAuthenticated && user?.id) {
-      api.get('/users/notifications/unread-count')
-        .then((res) => setUnreadCount(res.data.unreadCount || 0))
-        .catch(() => setUnreadCount(0));
-    } else {
-      setUnreadCount(0);
-    }
+    const fetchUnread = () => {
+      if (isAuthenticated && user?.id) {
+        api.get('/users/notifications/unread-count')
+          .then((res) => setUnreadCount(res.data.unreadCount || 0))
+          .catch(() => setUnreadCount(0));
+      } else {
+        setUnreadCount(0);
+      }
+    };
+    fetchUnread();
+    window.addEventListener('railgo:notifications-updated', fetchUnread);
+    return () => window.removeEventListener('railgo:notifications-updated', fetchUnread);
   }, [isAuthenticated, user?.id, location.pathname]);
 
   // Close dropdown on click outside
@@ -108,19 +113,25 @@ export const Navbar = () => {
               <div className="flex items-center gap-3">
                 {/* Notifications Link */}
                 <Link
-                  to="/profile#notifications"
+                  to="/profile?tab=notifications"
                   className="relative p-2 text-slate-500 hover:text-slate-800 rounded-lg hover:bg-slate-100 transition-colors"
-                  title="Notifications"
+                  title="Notifications Inbox"
+                  aria-label={`Notifications inbox, ${unreadCount} unread`}
                 >
                   <Bell className="w-5 h-5" />
                   {unreadCount > 0 && (
-                    <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-rose-500 rounded-full ring-2 ring-white"></span>
+                    <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 bg-rose-500 text-white text-[10px] font-black rounded-full flex items-center justify-center ring-2 ring-white">
+                      {unreadCount > 9 ? '9+' : unreadCount}
+                    </span>
                   )}
                 </Link>
 
                 {/* Profile Dropdown */}
                 <div className="relative" ref={dropdownRef}>
                   <button
+                    type="button"
+                    aria-haspopup="menu"
+                    aria-expanded={dropdownOpen}
                     onClick={() => setDropdownOpen(!dropdownOpen)}
                     className="flex items-center gap-2.5 pl-2 pr-3 py-1.5 rounded-full border border-slate-200 hover:border-slate-300 bg-slate-50/70 transition-all focus:outline-none focus:ring-2 focus:ring-blue-500"
                   >
@@ -185,15 +196,17 @@ export const Navbar = () => {
               </div>
             ) : (
               <div className="flex items-center gap-2">
-                <Link to="/login">
-                  <Button variant="ghost" size="sm">
-                    Log In
-                  </Button>
+                <Link
+                  to="/login"
+                  className="inline-flex items-center justify-center font-medium rounded-xl transition-all duration-150 focus:outline-none focus:ring-2 focus:ring-offset-2 text-slate-600 hover:text-slate-900 hover:bg-slate-100 focus:ring-slate-400 text-xs px-3 py-1.5"
+                >
+                  Log In
                 </Link>
-                <Link to="/register">
-                  <Button variant="primary" size="sm">
-                    Create Account
-                  </Button>
+                <Link
+                  to="/register"
+                  className="inline-flex items-center justify-center font-medium rounded-xl transition-all duration-150 focus:outline-none focus:ring-2 focus:ring-offset-2 bg-blue-600 hover:bg-blue-700 text-white focus:ring-blue-500 shadow-sm text-xs px-3 py-1.5"
+                >
+                  Create Account
                 </Link>
               </div>
             )}
@@ -202,6 +215,8 @@ export const Navbar = () => {
           {/* Mobile menu button */}
           <div className="flex md:hidden items-center gap-2">
             <button
+              type="button"
+              aria-label="Toggle navigation menu"
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
               className="p-2 rounded-xl text-slate-600 hover:text-slate-900 hover:bg-slate-100"
             >

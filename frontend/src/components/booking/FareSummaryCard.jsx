@@ -16,8 +16,10 @@ export const FareSummaryCard = ({
   reservationFee = 0,
   gst = 0,
   totalAmount = 0,
+  totalFarePerPassenger = 0,
 }) => {
   const passengerCount = passengers.length || selectedSeats.length || 1;
+  const awaitingSeatSelection = selectedSeats.length === 0 && passengers.length === 0 && totalAmount === 0;
 
   return (
     <div className="bg-white border border-slate-200/90 rounded-3xl p-6 shadow-subtle space-y-5 sticky top-24">
@@ -66,23 +68,38 @@ export const FareSummaryCard = ({
 
       {/* Itemized Fare */}
       <div className="space-y-2 text-xs text-slate-600">
-        <div className="flex justify-between">
-          <span>Ticket Base Fare ({passengerCount} × ₹{Math.round(baseFare / passengerCount || 0)})</span>
-          <span className="font-semibold text-slate-900">₹{Math.round(baseFare)}</span>
-        </div>
-        <div className="flex justify-between">
-          <span>Reservation / IRCTC Fee</span>
-          <span className="font-semibold text-slate-900">₹{Math.round(reservationFee)}</span>
-        </div>
-        <div className="flex justify-between">
-          <span>GST (5% for AC Classes)</span>
-          <span className="font-semibold text-slate-900">₹{Math.round(gst)}</span>
-        </div>
+        {awaitingSeatSelection ? (
+          <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200/80 text-xs text-slate-600">
+            <p className="font-bold text-slate-800">
+              {totalFarePerPassenger > 0
+                ? `Class Fare: ~₹${Math.round(totalFarePerPassenger)} / passenger`
+                : 'Select seats to view fare breakdown'}
+            </p>
+            <p className="text-[11px] text-slate-500 mt-1">
+              Click available berths on the coach map to compute your server-authoritative itemized quote.
+            </p>
+          </div>
+        ) : (
+          <>
+            <div className="flex justify-between">
+              <span>Ticket Base Fare ({passengerCount} × ₹{Math.round(baseFare / passengerCount || 0)})</span>
+              <span className="font-semibold text-slate-900">₹{Math.round(baseFare)}</span>
+            </div>
+            <div className="flex justify-between">
+              <span>Reservation Fee</span>
+              <span className="font-semibold text-slate-900">₹{Math.round(reservationFee)}</span>
+            </div>
+            <div className="flex justify-between">
+              <span>GST (5% for AC Classes)</span>
+              <span className="font-semibold text-slate-900">₹{Math.round(gst)}</span>
+            </div>
 
-        <div className="pt-3 border-t border-slate-200 flex justify-between items-center text-sm">
-          <span className="font-extrabold text-slate-900">Total Fare</span>
-          <span className="text-xl font-black text-blue-600">₹{Math.round(totalAmount)}</span>
-        </div>
+            <div className="pt-3 border-t border-slate-200 flex justify-between items-center text-sm">
+              <span className="font-extrabold text-slate-900">Total Fare</span>
+              <span className="text-xl font-black text-blue-600">₹{Math.round(totalAmount)}</span>
+            </div>
+          </>
+        )}
       </div>
 
       {/* Guarantee Badge */}

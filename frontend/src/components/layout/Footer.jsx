@@ -20,9 +20,9 @@ export const Footer = () => {
             <p className="text-sm text-slate-400 leading-relaxed">
               Modern Indian Railways ticketing platform. Fast seat reservations, multi-class availability, instant PNR status, and verified refunds.
             </p>
-            <div className="flex items-center gap-2 text-xs text-emerald-400 bg-emerald-950/40 border border-emerald-800/50 rounded-lg px-3 py-1.5 w-fit">
+            <div className="flex items-center gap-2 text-xs text-amber-300 bg-amber-950/40 border border-amber-700/50 rounded-lg px-3 py-1.5 w-fit">
               <ShieldCheck className="w-4 h-4" />
-              <span>Official IRCTC API Compliant Partner</span>
+              <span>Demo Simulation Platform • Not Official IRCTC</span>
             </div>
           </div>
 

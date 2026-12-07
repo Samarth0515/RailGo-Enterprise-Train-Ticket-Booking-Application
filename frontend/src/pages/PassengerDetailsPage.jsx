@@ -6,14 +6,36 @@ import { BookingStepIndicator } from '../components/booking/BookingStepIndicator
 import { HoldCountdownBanner } from '../components/booking/HoldCountdownBanner';
 import { FareSummaryCard } from '../components/booking/FareSummaryCard';
 import { bookingService } from '../services/bookingService';
+import { userService } from '../services/userService';
 import { Button } from '../components/common/Button';
-import { ArrowLeft, ArrowRight, User as UserIcon, Plus, Trash2 } from 'lucide-react';
+import { ArrowLeft, ArrowRight, User as UserIcon, Plus, Trash2, Users } from 'lucide-react';
 
 export const PassengerDetailsPage = () => {
   const navigate = useNavigate();
   const { bookingState, updateBookingState, resetSeats } = useBooking();
   const { user } = useAuth();
   const [releasingHold, setReleasingHold] = useState(false);
+  const [savedTravelers, setSavedTravelers] = useState([]);
+
+  useEffect(() => {
+    userService.getSavedTravelers()
+      .then((list) => setSavedTravelers(list || []))
+      .catch(() => setSavedTravelers([]));
+  }, []);
+
+  const applySavedTraveler = (traveler) => {
+    const next = [...passengers];
+    const targetIdx = next.findIndex((p) => !p.name || !p.name.trim());
+    const idx = targetIdx >= 0 ? targetIdx : 0;
+    next[idx] = {
+      ...next[idx],
+      name: traveler.fullName,
+      age: traveler.age,
+      gender: traveler.gender,
+      seatPreference: next[idx].seatId ? next[idx].seatPreference : (traveler.seatPreference || ''),
+    };
+    setPassengers(next);
+  };
 
   // Initialize passengers list from selected seats or user profile
   const [passengers, setPassengers] = useState(() => {
@@ -236,6 +258,27 @@ export const PassengerDetailsPage = () => {
               )}
             </div>
 
+            {savedTravelers.length > 0 && (
+              <div className="bg-blue-50/60 border border-blue-100 rounded-2xl p-3.5 space-y-2">
+                <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-blue-700">
+                  <Users className="w-3.5 h-3.5" />
+                  <span>Quick Fill from Saved Travelers</span>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {savedTravelers.map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => applySavedTraveler(t)}
+                      className="px-3 py-1.5 rounded-xl bg-white border border-blue-200 hover:border-blue-400 text-xs font-semibold text-slate-800 transition-colors"
+                    >
+                      + {t.fullName} ({t.age}, {t.gender.charAt(0)})
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {/* Passenger Rows */}
             <div className="space-y-4">
               {passengers.map((p, idx) => (
@@ -317,10 +360,11 @@ export const PassengerDetailsPage = () => {
                         Preference
                       </label>
                       <select
-                        value={p.seatPreference}
+                        value={p.seatPreference || ''}
                         onChange={(e) => handlePassengerChange(idx, 'seatPreference', e.target.value)}
                         className="w-full px-2 py-2.5 rounded-xl border border-slate-200 bg-white focus:ring-2 focus:ring-blue-500 focus:outline-none text-xs font-semibold text-slate-900 cursor-pointer"
                       >
+                        <option value="">No Preference</option>
                         <option value="LOWER">Lower</option>
                         <option value="MIDDLE">Middle</option>
                         <option value="UPPER">Upper</option>

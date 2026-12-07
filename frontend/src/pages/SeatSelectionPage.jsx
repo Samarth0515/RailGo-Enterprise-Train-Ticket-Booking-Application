@@ -251,6 +251,7 @@ export const SeatSelectionPage = () => {
             reservationFee={bookingState.reservationFee}
             gst={bookingState.gst}
             totalAmount={bookingState.totalAmount}
+            totalFarePerPassenger={bookingState.totalFarePerPassenger}
           />
         </div>
       </div>

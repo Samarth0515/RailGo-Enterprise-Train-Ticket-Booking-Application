@@ -140,8 +140,18 @@ public class Booking {
     @Column(name = "total_amount_minor")
     private Long totalAmountMinor;
 
+    @Column(name = "verification_token", unique = true, length = 64)
+    private String verificationToken;
+
     @OneToMany(mappedBy = "booking", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.EAGER)
     @JsonManagedReference("booking-passengers")
     @Builder.Default
     private List<Passenger> passengers = new ArrayList<>();
+
+    @PrePersist
+    public void prePersist() {
+        if (this.verificationToken == null || this.verificationToken.isBlank()) {
+            this.verificationToken = java.util.UUID.randomUUID().toString().replace("-", "");
+        }
+    }
 }

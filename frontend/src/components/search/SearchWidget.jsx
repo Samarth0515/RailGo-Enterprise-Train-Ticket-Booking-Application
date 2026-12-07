@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowLeftRight, Calendar, Users, MapPin, Search, ChevronDown } from 'lucide-react';
+import { ArrowLeftRight, Calendar, MapPin, Search } from 'lucide-react';
 import { trainService } from '../../services/trainService';
+import { saveRecentSearch } from '../../utils/recentSearches';
 import { Button } from '../common/Button';
 
 export const SearchWidget = ({ 
@@ -43,6 +44,9 @@ export const SearchWidget = ({
   const [toSearch, setToSearch] = useState('');
   const [showFromDropdown, setShowFromDropdown] = useState(false);
   const [showToDropdown, setShowToDropdown] = useState(false);
+  const [fromActiveIdx, setFromActiveIdx] = useState(0);
+  const [toActiveIdx, setToActiveIdx] = useState(0);
+  const [formError, setFormError] = useState('');
 
   const fromRef = useRef(null);
   const toRef = useRef(null);
@@ -78,7 +82,13 @@ export const SearchWidget = ({
 
   const handleSearch = (e) => {
     e.preventDefault();
+    setFormError('');
     if (!fromCode || !toCode || !date) return;
+    if (fromCode.toUpperCase() === toCode.toUpperCase()) {
+      setFormError('Origin and destination stations must be different.');
+      return;
+    }
+    saveRecentSearch({ from: fromCode, to: toCode, date, classCode: coachClass });
     const query = new URLSearchParams({
       from: fromCode,
       to: toCode,
@@ -124,9 +134,17 @@ export const SearchWidget = ({
           <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1">
             From Station
           </label>
-          <div
-            onClick={() => setShowFromDropdown(true)}
-            className="flex items-center gap-2.5 p-3 rounded-2xl border border-slate-200 hover:border-blue-500 bg-slate-50/60 hover:bg-white cursor-pointer transition-all"
+          <button
+            type="button"
+            aria-haspopup="listbox"
+            aria-expanded={showFromDropdown}
+            aria-label={`From station ${getStationLabel(fromCode) || 'Select Origin'}`}
+            onClick={() => {
+              setShowFromDropdown((prev) => !prev);
+              setShowToDropdown(false);
+              setFromActiveIdx(0);
+            }}
+            className="w-full text-left flex items-center gap-2.5 p-3 rounded-2xl border border-slate-200 hover:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 bg-slate-50/60 hover:bg-white cursor-pointer transition-all"
           >
             <MapPin className="w-5 h-5 text-blue-600 shrink-0" />
             <div className="flex-1 min-w-0">
@@ -137,40 +155,72 @@ export const SearchWidget = ({
                 {stations.find(s => s.code === fromCode)?.name || 'Origin railway terminal'}
               </span>
             </div>
-          </div>
+          </button>
 
           {/* Autocomplete Dropdown */}
           {showFromDropdown && (
-            <div className="absolute left-0 top-full mt-1.5 w-72 bg-white rounded-2xl shadow-elevated border border-slate-100 p-2 z-50 animate-in fade-in zoom-in-95 duration-100">
+            <div
+              role="listbox"
+              aria-label="Origin stations"
+              className="absolute left-0 top-full mt-1.5 w-72 bg-white rounded-2xl shadow-elevated border border-slate-100 p-2 z-50 animate-in fade-in zoom-in-95 duration-100"
+            >
               <input
                 type="text"
                 placeholder="Search station or city..."
+                aria-label="Filter origin stations"
                 value={fromSearch}
-                onChange={(e) => setFromSearch(e.target.value)}
+                onChange={(e) => {
+                  setFromSearch(e.target.value);
+                  setFromActiveIdx(0);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setShowFromDropdown(false);
+                  } else if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    setFromActiveIdx((prev) => Math.min(prev + 1, Math.max(0, filteredFromStations.length - 1)));
+                  } else if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    setFromActiveIdx((prev) => Math.max(prev - 1, 0));
+                  } else if (e.key === 'Enter' && filteredFromStations[fromActiveIdx]) {
+                    e.preventDefault();
+                    setFromCode(filteredFromStations[fromActiveIdx].code);
+                    setShowFromDropdown(false);
+                    setFromSearch('');
+                  }
+                }}
                 autoFocus
                 className="w-full px-3 py-2 text-sm bg-slate-50 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500 mb-2"
               />
               <div className="max-h-56 overflow-y-auto space-y-1">
-                {filteredFromStations.map((s) => (
-                  <button
-                    key={s.code}
-                    type="button"
-                    onClick={() => {
-                      setFromCode(s.code);
-                      setShowFromDropdown(false);
-                      setFromSearch('');
-                    }}
-                    className="w-full text-left px-3 py-2 rounded-xl hover:bg-blue-50 transition-colors flex items-center justify-between"
-                  >
-                    <div>
-                      <p className="text-sm font-semibold text-slate-900">{s.city} ({s.code})</p>
-                      <p className="text-xs text-slate-500 truncate">{s.name}</p>
-                    </div>
-                    <span className="text-xs font-bold text-blue-600 bg-blue-100/60 px-2 py-0.5 rounded">
-                      {s.code}
-                    </span>
-                  </button>
-                ))}
+                {filteredFromStations.length === 0 ? (
+                  <p className="text-xs text-slate-400 px-3 py-3 text-center">No matching stations found.</p>
+                ) : (
+                  filteredFromStations.map((s, idx) => (
+                    <button
+                      key={s.code}
+                      type="button"
+                      role="option"
+                      aria-selected={idx === fromActiveIdx}
+                      onClick={() => {
+                        setFromCode(s.code);
+                        setShowFromDropdown(false);
+                        setFromSearch('');
+                      }}
+                      className={`w-full text-left px-3 py-2 rounded-xl transition-colors flex items-center justify-between ${
+                        idx === fromActiveIdx ? 'bg-blue-50 ring-1 ring-blue-300' : 'hover:bg-blue-50'
+                      }`}
+                    >
+                      <div>
+                        <p className="text-sm font-semibold text-slate-900">{s.city} ({s.code})</p>
+                        <p className="text-xs text-slate-500 truncate">{s.name}</p>
+                      </div>
+                      <span className="text-xs font-bold text-blue-600 bg-blue-100/60 px-2 py-0.5 rounded">
+                        {s.code}
+                      </span>
+                    </button>
+                  ))
+                )}
               </div>
             </div>
           )}
@@ -193,9 +243,17 @@ export const SearchWidget = ({
           <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1">
             To Station
           </label>
-          <div
-            onClick={() => setShowToDropdown(true)}
-            className="flex items-center gap-2.5 p-3 rounded-2xl border border-slate-200 hover:border-blue-500 bg-slate-50/60 hover:bg-white cursor-pointer transition-all"
+          <button
+            type="button"
+            aria-haspopup="listbox"
+            aria-expanded={showToDropdown}
+            aria-label={`To station ${getStationLabel(toCode) || 'Select Destination'}`}
+            onClick={() => {
+              setShowToDropdown((prev) => !prev);
+              setShowFromDropdown(false);
+              setToActiveIdx(0);
+            }}
+            className="w-full text-left flex items-center gap-2.5 p-3 rounded-2xl border border-slate-200 hover:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 bg-slate-50/60 hover:bg-white cursor-pointer transition-all"
           >
             <MapPin className="w-5 h-5 text-indigo-600 shrink-0" />
             <div className="flex-1 min-w-0">
@@ -206,40 +264,72 @@ export const SearchWidget = ({
                 {stations.find(s => s.code === toCode)?.name || 'Arrival station'}
               </span>
             </div>
-          </div>
+          </button>
 
           {/* Autocomplete Dropdown */}
           {showToDropdown && (
-            <div className="absolute left-0 top-full mt-1.5 w-72 bg-white rounded-2xl shadow-elevated border border-slate-100 p-2 z-50 animate-in fade-in zoom-in-95 duration-100">
+            <div
+              role="listbox"
+              aria-label="Destination stations"
+              className="absolute left-0 top-full mt-1.5 w-72 bg-white rounded-2xl shadow-elevated border border-slate-100 p-2 z-50 animate-in fade-in zoom-in-95 duration-100"
+            >
               <input
                 type="text"
                 placeholder="Search station or city..."
+                aria-label="Filter destination stations"
                 value={toSearch}
-                onChange={(e) => setToSearch(e.target.value)}
+                onChange={(e) => {
+                  setToSearch(e.target.value);
+                  setToActiveIdx(0);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setShowToDropdown(false);
+                  } else if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    setToActiveIdx((prev) => Math.min(prev + 1, Math.max(0, filteredToStations.length - 1)));
+                  } else if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    setToActiveIdx((prev) => Math.max(prev - 1, 0));
+                  } else if (e.key === 'Enter' && filteredToStations[toActiveIdx]) {
+                    e.preventDefault();
+                    setToCode(filteredToStations[toActiveIdx].code);
+                    setShowToDropdown(false);
+                    setToSearch('');
+                  }
+                }}
                 autoFocus
                 className="w-full px-3 py-2 text-sm bg-slate-50 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500 mb-2"
               />
               <div className="max-h-56 overflow-y-auto space-y-1">
-                {filteredToStations.map((s) => (
-                  <button
-                    key={s.code}
-                    type="button"
-                    onClick={() => {
-                      setToCode(s.code);
-                      setShowToDropdown(false);
-                      setToSearch('');
-                    }}
-                    className="w-full text-left px-3 py-2 rounded-xl hover:bg-indigo-50 transition-colors flex items-center justify-between"
-                  >
-                    <div>
-                      <p className="text-sm font-semibold text-slate-900">{s.city} ({s.code})</p>
-                      <p className="text-xs text-slate-500 truncate">{s.name}</p>
-                    </div>
-                    <span className="text-xs font-bold text-indigo-600 bg-indigo-100/60 px-2 py-0.5 rounded">
-                      {s.code}
-                    </span>
-                  </button>
-                ))}
+                {filteredToStations.length === 0 ? (
+                  <p className="text-xs text-slate-400 px-3 py-3 text-center">No matching stations found.</p>
+                ) : (
+                  filteredToStations.map((s, idx) => (
+                    <button
+                      key={s.code}
+                      type="button"
+                      role="option"
+                      aria-selected={idx === toActiveIdx}
+                      onClick={() => {
+                        setToCode(s.code);
+                        setShowToDropdown(false);
+                        setToSearch('');
+                      }}
+                      className={`w-full text-left px-3 py-2 rounded-xl transition-colors flex items-center justify-between ${
+                        idx === toActiveIdx ? 'bg-indigo-50 ring-1 ring-indigo-300' : 'hover:bg-indigo-50'
+                      }`}
+                    >
+                      <div>
+                        <p className="text-sm font-semibold text-slate-900">{s.city} ({s.code})</p>
+                        <p className="text-xs text-slate-500 truncate">{s.name}</p>
+                      </div>
+                      <span className="text-xs font-bold text-indigo-600 bg-indigo-100/60 px-2 py-0.5 rounded">
+                        {s.code}
+                      </span>
+                    </button>
+                  ))
+                )}
               </div>
             </div>
           )}
@@ -318,6 +408,11 @@ export const SearchWidget = ({
           Live Railway Seat Status
         </div>
       </div>
+      {formError && (
+        <p role="alert" className="mt-3 text-xs font-semibold text-rose-600">
+          {formError}
+        </p>
+      )}
     </form>
   );
 };

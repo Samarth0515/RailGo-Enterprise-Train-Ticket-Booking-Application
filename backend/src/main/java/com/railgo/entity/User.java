@@ -51,6 +51,21 @@ public class User {
     @Builder.Default
     private Long tokenVersion = 0L;
 
+    @Column(name = "email_verified", nullable = false)
+    @Builder.Default
+    private Boolean emailVerified = false;
+
+    @Column(name = "email_verified_at")
+    private LocalDateTime emailVerifiedAt;
+
+    @Column(name = "notify_email_opt_in", nullable = false)
+    @Builder.Default
+    private Boolean notifyEmailOptIn = false;
+
+    @Column(name = "notify_sms_opt_in", nullable = false)
+    @Builder.Default
+    private Boolean notifySmsOptIn = false;
+
     @Builder.Default
     private LocalDateTime createdAt = LocalDateTime.now();
 

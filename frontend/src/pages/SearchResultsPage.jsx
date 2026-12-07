@@ -6,14 +6,33 @@ import { FilterSidebar } from '../components/train/FilterSidebar';
 import { SearchWidget } from '../components/search/SearchWidget';
 import { TrainCardSkeleton } from '../components/common/Skeleton';
 import { EmptyState } from '../components/common/EmptyState';
-import { Train, ArrowRight } from 'lucide-react';
+import { ArrowRight, ChevronLeft, ChevronRight, Calendar } from 'lucide-react';
 
 export const SearchResultsPage = () => {
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const from = searchParams.get('from') || 'CSMT';
   const to = searchParams.get('to') || 'PUNE';
+  const todayIst = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+  const maxIstDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date(Date.now() + 60 * 86400000));
   const date = searchParams.get('date') || new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date(Date.now() + 86400000));
   const initialClass = searchParams.get('class') || '';
+
+  const shiftDate = (baseIso, deltaDays) => {
+    const [y, m, d] = baseIso.split('-').map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+    return dt.toISOString().split('T')[0];
+  };
+
+  const navigateToDate = (nextDate) => {
+    if (nextDate < todayIst || nextDate > maxIstDate) return;
+    const next = new URLSearchParams(searchParams);
+    next.set('date', nextDate);
+    setSearchParams(next);
+  };
+
+  const prevDate = shiftDate(date, -1);
+  const nextDate = shiftDate(date, 1);
+  const quickDates = [0, 1, 2, 3].map((offset) => shiftDate(date, offset)).filter((d) => d >= todayIst && d <= maxIstDate);
 
   const [trains, setTrains] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -122,8 +141,8 @@ export const SearchResultsPage = () => {
         compact
       />
 
-      {/* Header Info */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-200">
+      {/* Header Info & Date Navigation */}
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-slate-200">
         <div>
           <div className="flex items-center gap-2 text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
             <span>{from}</span>
@@ -134,6 +153,42 @@ export const SearchResultsPage = () => {
             Journey Date: <strong className="text-slate-800">{date}</strong> • Showing {filteredTrains.length} {filteredTrains.length === 1 ? 'train' : 'trains'} available
           </p>
         </div>
+
+        <nav aria-label="Journey date navigation" className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={prevDate < todayIst}
+            onClick={() => navigateToDate(prevDate)}
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            <ChevronLeft className="w-3.5 h-3.5" />
+            <span>Prev Day</span>
+          </button>
+          {quickDates.map((d) => (
+            <button
+              key={d}
+              type="button"
+              onClick={() => navigateToDate(d)}
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold transition-colors ${
+                d === date
+                  ? 'bg-blue-600 text-white shadow-xs'
+                  : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              <Calendar className="w-3 h-3" />
+              <span>{d.slice(5)}</span>
+            </button>
+          ))}
+          <button
+            type="button"
+            disabled={nextDate > maxIstDate}
+            onClick={() => navigateToDate(nextDate)}
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            <span>Next Day</span>
+            <ChevronRight className="w-3.5 h-3.5" />
+          </button>
+        </nav>
       </div>
 
       {/* Main Grid: Filters + Results */}

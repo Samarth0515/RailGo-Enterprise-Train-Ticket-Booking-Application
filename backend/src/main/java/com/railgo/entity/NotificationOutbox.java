@@ -48,4 +48,24 @@ public class NotificationOutbox {
 
     @Column(name = "dispatched_at")
     private Instant dispatchedAt;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "email_status", nullable = false, length = 16)
+    @Builder.Default
+    private DeliveryStatus emailStatus = DeliveryStatus.SKIPPED;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "sms_status", nullable = false, length = 16)
+    @Builder.Default
+    private DeliveryStatus smsStatus = DeliveryStatus.SKIPPED;
+
+    @Column(name = "external_attempts", nullable = false)
+    @Builder.Default
+    private Integer externalAttempts = 0;
+
+    @Column(name = "next_retry_at")
+    private Instant nextRetryAt;
+
+    @Column(name = "last_error", length = 500)
+    private String lastError;
 }
