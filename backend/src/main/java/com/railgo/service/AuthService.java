@@ -1,11 +1,14 @@
 package com.railgo.service;
 
 import com.railgo.dto.AuthDto;
+import com.railgo.entity.AccountActionToken;
+import com.railgo.entity.AccountTokenPurpose;
 import com.railgo.entity.RefreshSession;
 import com.railgo.entity.Role;
 import com.railgo.entity.User;
 import com.railgo.exception.BadRequestException;
 import com.railgo.exception.UnauthorizedException;
+import com.railgo.repository.AccountActionTokenRepository;
 import com.railgo.repository.RefreshSessionRepository;
 import com.railgo.repository.UserRepository;
 import com.railgo.security.CustomUserDetails;
@@ -14,6 +17,7 @@ import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.JwtException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
@@ -22,9 +26,11 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
+import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.Base64;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -34,11 +40,24 @@ import java.util.UUID;
 @Slf4j
 public class AuthService {
 
+    private static final SecureRandom TOKEN_RNG = new SecureRandom();
+
     private final AuthenticationManager authenticationManager;
     private final UserRepository userRepository;
     private final RefreshSessionRepository refreshSessionRepository;
+    private final AccountActionTokenRepository accountActionTokenRepository;
+    private final ExternalNotificationService externalNotificationService;
     private final PasswordEncoder passwordEncoder;
     private final JwtTokenProvider tokenProvider;
+
+    @Value("${app.tokens.password-reset-minutes:15}")
+    private long passwordResetMinutes;
+
+    @Value("${app.tokens.email-verify-minutes:1440}")
+    private long emailVerifyMinutes;
+
+    @Value("${app.notifications.frontend-base-url:http://localhost:5173}")
+    private String frontendBaseUrl;
 
     public record AuthResult(AuthDto.AuthResponse response, String refreshToken) {}
 
@@ -193,6 +212,131 @@ public class AuthService {
         }
     }
 
+    @Transactional
+    public void logoutAll(Long userId) {
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new UnauthorizedException("User not found"));
+        LocalDateTime now = LocalDateTime.now();
+        long nextVersion = (user.getTokenVersion() != null ? user.getTokenVersion() : 0L) + 1L;
+        user.setTokenVersion(nextVersion);
+        userRepository.save(user);
+        refreshSessionRepository.revokeAllForUser(userId, now, "LOGOUT_ALL");
+    }
+
+    @Transactional
+    public void requestPasswordReset(String email) {
+        String normalizedEmail = normalizeEmail(email);
+        if (!StringUtils.hasText(normalizedEmail)) {
+            return;
+        }
+        User user = userRepository.findByEmailIgnoreCase(normalizedEmail).orElse(null);
+        if (user == null || !Boolean.TRUE.equals(user.getEnabled())) {
+            return;
+        }
+        LocalDateTime now = LocalDateTime.now();
+        accountActionTokenRepository.invalidateUnusedTokens(user.getId(), AccountTokenPurpose.PASSWORD_RESET, now);
+
+        String rawToken = generateOpaqueToken();
+        accountActionTokenRepository.save(AccountActionToken.builder()
+                .user(user)
+                .purpose(AccountTokenPurpose.PASSWORD_RESET)
+                .tokenHash(JwtTokenProvider.sha256Hex(rawToken))
+                .expiresAt(now.plusMinutes(Math.max(5L, passwordResetMinutes)))
+                .createdAt(now)
+                .build());
+
+        String link = frontendBaseUrl + "/reset-password?token=" + rawToken;
+        String body = "Use this single-use link within " + passwordResetMinutes
+                + " minutes to reset your RailGo password:\n" + link;
+        externalNotificationService.dispatchSecurityEmail(
+                user, "PASSWORD_RESET", "RailGo Password Reset", body);
+    }
+
+    @Transactional
+    public void resetPassword(String rawToken, String newPassword) {
+        if (!StringUtils.hasText(rawToken)) {
+            throw new BadRequestException("Password reset token is required");
+        }
+        if (newPassword == null || newPassword.length() < 6) {
+            throw new BadRequestException("New password must be at least 6 characters");
+        }
+        LocalDateTime now = LocalDateTime.now();
+        String hash = JwtTokenProvider.sha256Hex(rawToken.trim());
+        AccountActionToken token = accountActionTokenRepository
+                .findByTokenHashAndPurpose(hash, AccountTokenPurpose.PASSWORD_RESET)
+                .orElseThrow(() -> new BadRequestException("Invalid password reset token"));
+
+        if (token.getUsedAt() != null || !token.getExpiresAt().isAfter(now)) {
+            throw new BadRequestException("Password reset token has expired or already been used");
+        }
+
+        token.setUsedAt(now);
+        accountActionTokenRepository.save(token);
+
+        User user = token.getUser();
+        user.setPassword(passwordEncoder.encode(newPassword));
+        long nextVersion = (user.getTokenVersion() != null ? user.getTokenVersion() : 0L) + 1L;
+        user.setTokenVersion(nextVersion);
+        userRepository.save(user);
+        refreshSessionRepository.revokeAllForUser(user.getId(), now, "PASSWORD_RESET");
+    }
+
+    @Transactional
+    public boolean requestEmailVerification(Long userId) {
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new UnauthorizedException("User not found"));
+        if (Boolean.TRUE.equals(user.getEmailVerified())) {
+            return false;
+        }
+        LocalDateTime now = LocalDateTime.now();
+        accountActionTokenRepository.invalidateUnusedTokens(user.getId(), AccountTokenPurpose.EMAIL_VERIFICATION, now);
+
+        String rawToken = generateOpaqueToken();
+        accountActionTokenRepository.save(AccountActionToken.builder()
+                .user(user)
+                .purpose(AccountTokenPurpose.EMAIL_VERIFICATION)
+                .tokenHash(JwtTokenProvider.sha256Hex(rawToken))
+                .expiresAt(now.plusMinutes(Math.max(15L, emailVerifyMinutes)))
+                .createdAt(now)
+                .build());
+
+        String link = frontendBaseUrl + "/verify-email?token=" + rawToken;
+        String body = "Confirm your RailGo email address using this single-use link:\n" + link;
+        externalNotificationService.dispatchSecurityEmail(
+                user, "EMAIL_VERIFICATION", "Verify Your RailGo Email", body);
+        return true;
+    }
+
+    @Transactional
+    public void verifyEmail(String rawToken) {
+        if (!StringUtils.hasText(rawToken)) {
+            throw new BadRequestException("Verification token is required");
+        }
+        LocalDateTime now = LocalDateTime.now();
+        String hash = JwtTokenProvider.sha256Hex(rawToken.trim());
+        AccountActionToken token = accountActionTokenRepository
+                .findByTokenHashAndPurpose(hash, AccountTokenPurpose.EMAIL_VERIFICATION)
+                .orElseThrow(() -> new BadRequestException("Invalid email verification token"));
+
+        if (token.getUsedAt() != null || !token.getExpiresAt().isAfter(now)) {
+            throw new BadRequestException("Verification token has expired or already been used");
+        }
+
+        token.setUsedAt(now);
+        accountActionTokenRepository.save(token);
+
+        User user = token.getUser();
+        user.setEmailVerified(true);
+        user.setEmailVerifiedAt(now);
+        userRepository.save(user);
+    }
+
+    private String generateOpaqueToken() {
+        byte[] bytes = new byte[32];
+        TOKEN_RNG.nextBytes(bytes);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+    }
+
     @Transactional(readOnly = true)
     public AuthDto.AuthResponse getCurrentUser(Long userId) {
         User user = userRepository.findById(userId)
@@ -239,6 +383,7 @@ public class AuthService {
                 .email(user.getEmail())
                 .mobile(user.getMobile())
                 .role(user.getRole().name())
+                .emailVerified(Boolean.TRUE.equals(user.getEmailVerified()))
                 .build();
     }
 

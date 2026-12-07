@@ -1,10 +1,17 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { SearchWidget } from '../components/search/SearchWidget';
-import { Train, ShieldCheck, Zap, Ticket, Clock, ArrowRight, Award, Users } from 'lucide-react';
+import { getRecentSearches, clearRecentSearches } from '../utils/recentSearches';
+import { Train, ShieldCheck, Zap, Ticket, Clock, ArrowRight, Award, Users, History, Trash2 } from 'lucide-react';
 
 export const Home = () => {
   const navigate = useNavigate();
+  const [recentSearches, setRecentSearches] = useState(() => getRecentSearches());
+
+  const handleClearRecent = () => {
+    clearRecentSearches();
+    setRecentSearches([]);
+  };
 
   const popularRoutes = [
     {
@@ -55,7 +62,7 @@ export const Home = () => {
   return (
     <div className="space-y-20 pb-16">
       {/* Hero Section */}
-      <section className="relative pt-12 pb-24 px-4 sm:px-6 lg:px-8 bg-linear-to-b from-blue-900 via-blue-800 to-slate-900 text-white overflow-hidden rounded-b-[40px] shadow-lg">
+      <section className="relative pt-12 pb-24 px-4 sm:px-6 lg:px-8 bg-gradient-to-b from-blue-900 via-blue-800 to-slate-900 text-white overflow-hidden rounded-b-[40px] shadow-lg">
         {/* Background abstract overlay */}
         <div className="absolute inset-0 opacity-10 pointer-events-none bg-[radial-gradient(#3b82f6_1px,transparent_1px)] [background-size:24px_24px]"></div>
 
@@ -67,7 +74,7 @@ export const Home = () => {
 
           <h1 className="text-4xl sm:text-6xl font-black tracking-tight leading-tight">
             Travel farther. <br />
-            <span className="text-transparent bg-clip-text bg-linear-to-r from-blue-200 via-white to-blue-300">
+            <span className="text-transparent bg-clip-text bg-gradient-to-r from-blue-200 via-white to-blue-300">
               Book smarter.
             </span>
           </h1>
@@ -82,6 +89,44 @@ export const Home = () => {
           <SearchWidget />
         </div>
       </section>
+
+      {/* Non-Sensitive Recent Searches */}
+      {recentSearches.length > 0 && (
+        <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 relative z-10">
+          <div className="bg-white rounded-3xl border border-slate-200/90 p-4 sm:p-5 shadow-subtle flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-400 mr-1">
+                <History className="w-3.5 h-3.5 text-blue-600" />
+                Recent Searches
+              </span>
+              {recentSearches.map((item, i) => (
+                <button
+                  key={`${item.from}-${item.to}-${item.date}-${i}`}
+                  type="button"
+                  onClick={() => navigate(`/search?from=${item.from}&to=${item.to}&date=${item.date}${item.classCode ? `&class=${item.classCode}` : ''}`)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-50 hover:bg-blue-50 border border-slate-200 hover:border-blue-300 text-xs font-semibold text-slate-700 hover:text-blue-700 transition-colors"
+                >
+                  <span>{item.from} → {item.to}</span>
+                  <span className="text-[11px] text-slate-400">{item.date}</span>
+                  {item.classCode && (
+                    <span className="text-[10px] font-bold bg-blue-100 text-blue-700 px-1.5 py-0.5 rounded">
+                      {item.classCode}
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={handleClearRecent}
+              className="inline-flex items-center gap-1 text-xs font-semibold text-slate-400 hover:text-rose-600 transition-colors"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Clear</span>
+            </button>
+          </div>
+        </section>
+      )}
 
       {/* Popular Routes Section */}
       <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">

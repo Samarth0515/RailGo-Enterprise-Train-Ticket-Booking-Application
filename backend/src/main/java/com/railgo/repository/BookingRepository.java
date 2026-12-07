@@ -17,6 +17,7 @@ import java.util.Optional;
 public interface BookingRepository extends JpaRepository<Booking, Long> {
     Optional<Booking> findByPnr(String pnr);
     Optional<Booking> findByPnrAndUserId(String pnr, Long userId);
+    Optional<Booking> findByVerificationToken(String verificationToken);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT b FROM Booking b WHERE b.pnr = :pnr")

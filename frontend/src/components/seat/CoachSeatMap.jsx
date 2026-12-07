@@ -48,6 +48,10 @@ export const CoachSeatMap = ({
         key={seat.seatId}
         type="button"
         disabled={isOccupied}
+        aria-pressed={selected}
+        aria-label={`Seat ${seat.seatNumber}, ${seat.seatType}, ${
+          seat.status === 'BOOKED' ? 'Booked' : seat.status === 'HELD' ? 'Held by another user' : isHeldByMe ? 'Held by you' : selected ? 'Selected' : 'Available'
+        }`}
         onClick={() => onSeatToggle({
           seatId: seat.seatId,
           seatNumber: seat.seatNumber,
@@ -164,11 +168,13 @@ export const CoachSeatMap = ({
           </span>
         </div>
 
-        <div className="flex items-center gap-2 overflow-x-auto pb-2">
+        <div role="tablist" aria-label="Train coaches" className="flex items-center gap-2 overflow-x-auto pb-2">
           {coaches.map((c, idx) => (
             <button
               key={c.coachNumber}
               type="button"
+              role="tab"
+              aria-selected={activeCoachIndex === idx}
               onClick={() => setActiveCoachIndex(idx)}
               className={`px-4 py-2 rounded-xl text-xs font-bold transition-all shrink-0 ${
                 activeCoachIndex === idx
@@ -183,10 +189,14 @@ export const CoachSeatMap = ({
       </div>
 
       {/* Legend */}
-      <div className="flex flex-wrap items-center justify-center gap-6 py-3 px-4 bg-slate-50 rounded-2xl border border-slate-100 text-xs font-semibold text-slate-600">
+      <div className="flex flex-wrap items-center justify-center gap-4 sm:gap-6 py-3 px-4 bg-slate-50 rounded-2xl border border-slate-100 text-xs font-semibold text-slate-600">
         <div className="flex items-center gap-2">
           <div className="w-4 h-4 rounded-md bg-white border border-slate-300 shadow-2xs"></div>
           <span>Available</span>
+        </div>
+        <div className="flex items-center gap-2">
+          <div className="w-4 h-4 rounded-md bg-amber-50 border border-amber-300"></div>
+          <span>Held by You</span>
         </div>
         <div className="flex items-center gap-2">
           <div className="w-4 h-4 rounded-md bg-blue-600 text-white flex items-center justify-center">
@@ -196,10 +206,10 @@ export const CoachSeatMap = ({
         </div>
         <div className="flex items-center gap-2">
           <div className="w-4 h-4 rounded-md bg-slate-200 border border-slate-300"></div>
-          <span>Occupied</span>
+          <span>Occupied / Held</span>
         </div>
         <div className="hidden sm:flex items-center gap-2 text-slate-400">
-          <span>LB: Lower</span> • <span>MB: Middle</span> • <span>UB: Upper</span> • <span>SL: Side Lower</span>
+          <span>LB: Lower</span> • <span>MB: Middle</span> • <span>UB: Upper</span> • <span>SL: Side Lower</span> • <span>SU: Side Upper</span>
         </div>
       </div>
 

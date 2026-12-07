@@ -68,6 +68,24 @@ app:
     interval-ms: ${APP_SCHEDULER_INTERVAL_MS:3600000}
     initial-delay-ms: ${APP_SCHEDULER_INITIAL_DELAY_MS:15000}
 
+  notifications:
+    email:
+      enabled: ${APP_NOTIFICATIONS_EMAIL_ENABLED:false}
+      mode: ${APP_NOTIFICATIONS_EMAIL_MODE:sandbox}
+      from: ${APP_NOTIFICATIONS_FROM_EMAIL:no-reply@railgo.local}
+      smtp-host: ${SMTP_HOST:}
+      smtp-port: ${SMTP_PORT:587}
+      smtp-username: ${SMTP_USERNAME:}
+      smtp-password: ${SMTP_PASSWORD:}
+    sms:
+      enabled: ${APP_NOTIFICATIONS_SMS_ENABLED:false}
+      mode: ${APP_NOTIFICATIONS_SMS_MODE:sandbox}
+    frontend-base-url: ${APP_FRONTEND_BASE_URL:http://localhost:5173}
+
+  tokens:
+    password-reset-minutes: ${APP_TOKEN_PASSWORD_RESET_MINUTES:15}
+    email-verify-minutes: ${APP_TOKEN_EMAIL_VERIFY_MINUTES:1440}
+
 springdoc:
   api-docs:
     path: /api-docs

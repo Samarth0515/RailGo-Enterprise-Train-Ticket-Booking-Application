@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { bookingService } from '../services/bookingService';
 import { useAuth } from '../context/AuthContext';
@@ -16,6 +16,11 @@ import {
   AlertCircle,
   RefreshCw,
   X,
+  Eye,
+  RotateCcw,
+  Clock,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 
 export const MyBookingsPage = () => {
@@ -24,13 +29,29 @@ export const MyBookingsPage = () => {
   const currentUserId = user?.id ?? null;
 
   const [bookings, setBookings] = useState([]);
+  const [counts, setCounts] = useState({
+    allCount: 0,
+    upcomingCount: 0,
+    completedCount: 0,
+    pendingCount: 0,
+    cancelledCount: 0,
+  });
+  const [page, setPage] = useState(0);
+  const [totalPages, setTotalPages] = useState(0);
+  const [totalElements, setTotalElements] = useState(0);
+
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('ALL');
+  const [tripQuery, setTripQuery] = useState('');
+  const [appliedQuery, setAppliedQuery] = useState('');
+
   const [searchPnr, setSearchPnr] = useState('');
   const [pnrSearchLoading, setPnrSearchLoading] = useState(false);
   const [pnrLookupResult, setPnrLookupResult] = useState(null);
   const [pnrLookupError, setPnrLookupError] = useState('');
   const [actionError, setActionError] = useState('');
+
+  const [detailBooking, setDetailBooking] = useState(null);
 
   const [cancelModalOpen, setCancelModalOpen] = useState(false);
   const [selectedBookingForCancel, setSelectedBookingForCancel] = useState(null);
@@ -41,45 +62,68 @@ export const MyBookingsPage = () => {
   const [cancelResult, setCancelResult] = useState(null);
   const [reconcilingPnr, setReconcilingPnr] = useState(null);
 
+  const loadPagedTrips = useCallback(
+    (signal) => {
+      if (!isAuthenticated || !currentUserId) {
+        setLoading(false);
+        return Promise.resolve();
+      }
+      setLoading(true);
+      return bookingService
+        .getMyBookingsPaged(
+          { tab: activeTab, q: appliedQuery, page, size: 6 },
+          { signal }
+        )
+        .then((res) => {
+          if (signal?.aborted) return;
+          setBookings(res.items || []);
+          setTotalPages(res.totalPages || 0);
+          setTotalElements(res.totalElements || 0);
+          setCounts({
+            allCount: res.allCount || 0,
+            upcomingCount: res.upcomingCount || 0,
+            completedCount: res.completedCount || 0,
+            pendingCount: res.pendingCount || 0,
+            cancelledCount: res.cancelledCount || 0,
+          });
+        })
+        .catch((err) => {
+          if (err.name !== 'CanceledError' && err.code !== 'ERR_CANCELED') {
+            console.error('Error loading bookings:', err);
+            setActionError('Could not load your trips at this time.');
+          }
+        })
+        .finally(() => {
+          if (!signal?.aborted) {
+            setLoading(false);
+          }
+        });
+    },
+    [isAuthenticated, currentUserId, activeTab, appliedQuery, page]
+  );
+
   useEffect(() => {
     setBookings([]);
     setPnrLookupResult(null);
     setPnrLookupError('');
     setSearchPnr('');
     setActionError('');
+    setDetailBooking(null);
     setSelectedBookingForCancel(null);
     setCancelResult(null);
     setCancelModalOpen(false);
+    setPage(0);
+  }, [currentUserId]);
 
+  useEffect(() => {
     if (!isAuthenticated || !currentUserId) {
       setLoading(false);
       return undefined;
     }
-
     const controller = new AbortController();
-    setLoading(true);
-
-    bookingService
-      .getMyBookings({ signal: controller.signal })
-      .then((data) => {
-        if (!controller.signal.aborted) {
-          setBookings(data || []);
-        }
-      })
-      .catch((err) => {
-        if (err.name !== 'CanceledError' && err.code !== 'ERR_CANCELED') {
-          console.error('Error loading bookings:', err);
-          setActionError('Could not load your trips at this time.');
-        }
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) {
-          setLoading(false);
-        }
-      });
-
+    loadPagedTrips(controller.signal);
     return () => controller.abort();
-  }, [isAuthenticated, currentUserId]);
+  }, [loadPagedTrips, isAuthenticated, currentUserId]);
 
   const handlePnrSearch = async (e) => {
     e.preventDefault();
@@ -97,6 +141,31 @@ export const MyBookingsPage = () => {
     } finally {
       setPnrSearchLoading(false);
     }
+  };
+
+  const handleFilterSubmit = (e) => {
+    e.preventDefault();
+    setPage(0);
+    setAppliedQuery(tripQuery.trim());
+  };
+
+  const handleTabChange = (tabId) => {
+    setActiveTab(tabId);
+    setPage(0);
+  };
+
+  const handleRebook = (b) => {
+    const tomorrow = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(
+      new Date(Date.now() + 86400000)
+    );
+    const params = new URLSearchParams({
+      from: b.fromStationCode,
+      to: b.toStationCode,
+      date: tomorrow,
+      ...(b.classCode && { class: b.classCode }),
+      ...(b.quotaCode && { quota: b.quotaCode }),
+    }).toString();
+    navigate(`/search?${params}`);
   };
 
   const loadCancelPreview = async (pnr, paxIds) => {
@@ -153,9 +222,10 @@ export const MyBookingsPage = () => {
         idempotencyKey
       );
       setCancelResult(res);
+      await loadPagedTrips();
       const freshBooking = await bookingService.getBookingByPnr(selectedBookingForCancel.pnr);
-      setBookings((prev) => prev.map((b) => (b.pnr === freshBooking.pnr ? freshBooking : b)));
       setPnrLookupResult((prev) => (prev && prev.pnr === freshBooking.pnr ? freshBooking : prev));
+      setDetailBooking((prev) => (prev && prev.pnr === freshBooking.pnr ? freshBooking : prev));
     } catch (err) {
       setActionError(err.response?.data?.message || 'Failed to cancel booking.');
       setCancelModalOpen(false);
@@ -170,9 +240,10 @@ export const MyBookingsPage = () => {
     setActionError('');
     try {
       await bookingService.reconcilePaymentOrder(booking.paymentOrder.orderId);
+      await loadPagedTrips();
       const fresh = await bookingService.getBookingByPnr(booking.pnr);
-      setBookings((prev) => prev.map((b) => (b.pnr === fresh.pnr ? fresh : b)));
       setPnrLookupResult((prev) => (prev && prev.pnr === fresh.pnr ? fresh : prev));
+      setDetailBooking((prev) => (prev && prev.pnr === fresh.pnr ? fresh : prev));
     } catch (err) {
       setActionError(err.response?.data?.message || 'Unable to verify payment status.');
     } finally {
@@ -189,12 +260,6 @@ export const MyBookingsPage = () => {
     }
   };
 
-  const filteredBookings = bookings.filter((b) => {
-    if (activeTab === 'UPCOMING') return b.status === 'CONFIRMED';
-    if (activeTab === 'CANCELLED') return b.status === 'CANCELLED';
-    return true;
-  });
-
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-8">
       {/* Top Banner & Owner-Only PNR Lookup */}
@@ -202,7 +267,7 @@ export const MyBookingsPage = () => {
         <div>
           <h1 className="text-2xl font-black text-slate-900 tracking-tight">My Trips & PNR Lookup</h1>
           <p className="text-xs sm:text-sm text-slate-500 mt-1">
-            Access your own reservation slips, boarding passes, and cancellation requests.
+            Upcoming, completed, pending, and cancelled trips classified by journey instants and server state.
           </p>
         </div>
 
@@ -212,6 +277,7 @@ export const MyBookingsPage = () => {
             <input
               type="text"
               placeholder="Find your 10-digit PNR..."
+              aria-label="Owner PNR lookup"
               value={searchPnr}
               onChange={(e) => setSearchPnr(e.target.value)}
               className="w-full pl-9 pr-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
@@ -230,14 +296,14 @@ export const MyBookingsPage = () => {
       </div>
 
       {actionError && (
-        <div className="p-3.5 bg-rose-50 border border-rose-200 text-rose-800 rounded-2xl text-xs font-semibold flex items-center gap-2">
+        <div role="alert" className="p-3.5 bg-rose-50 border border-rose-200 text-rose-800 rounded-2xl text-xs font-semibold flex items-center gap-2">
           <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
           <span>{actionError}</span>
         </div>
       )}
 
       {pnrLookupError && (
-        <div className="p-3.5 bg-amber-50 border border-amber-200 text-amber-800 rounded-2xl text-xs font-semibold flex items-center justify-between gap-2">
+        <div role="status" className="p-3.5 bg-amber-50 border border-amber-200 text-amber-800 rounded-2xl text-xs font-semibold flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
             <span>{pnrLookupError}</span>
@@ -257,14 +323,17 @@ export const MyBookingsPage = () => {
       {pnrLookupResult && (
         <div className="bg-blue-50/70 rounded-3xl border border-blue-200 p-6 shadow-subtle space-y-3">
           <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="text-[11px] font-black uppercase tracking-wider text-blue-700 bg-blue-100 px-2.5 py-1 rounded-lg">
                 PNR Lookup Result
               </span>
               <span className="text-sm font-mono font-bold text-slate-900">{pnrLookupResult.pnr}</span>
-              <Badge variant={pnrLookupResult.status === 'CONFIRMED' ? 'success' : 'danger'} size="sm">
+              <Badge variant={pnrLookupResult.status === 'CONFIRMED' ? 'success' : pnrLookupResult.status === 'PENDING' ? 'warning' : 'danger'} size="sm">
                 {pnrLookupResult.status}
               </Badge>
+              <span className="text-[11px] font-semibold text-slate-500">
+                Support Ref: {pnrLookupResult.supportReference || `RG-SUP-${pnrLookupResult.pnr}`}
+              </span>
             </div>
             <button
               type="button"
@@ -279,41 +348,92 @@ export const MyBookingsPage = () => {
             <div>
               <strong>{pnrLookupResult.trainName}</strong> (#{pnrLookupResult.trainNumber}) •{' '}
               {pnrLookupResult.fromStationCode} → {pnrLookupResult.toStationCode} •{' '}
-              {pnrLookupResult.journeyDate}
+              {pnrLookupResult.boardingDate || pnrLookupResult.journeyDate}
             </div>
-            <Button
-              onClick={() => handleDownload(pnrLookupResult.pnr)}
-              variant="outline"
-              size="sm"
-              icon={Download}
-              className="rounded-xl bg-white"
-            >
-              PDF Ticket
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button
+                onClick={() => setDetailBooking(pnrLookupResult)}
+                variant="outline"
+                size="sm"
+                icon={Eye}
+                className="rounded-xl bg-white"
+              >
+                Timeline
+              </Button>
+              {(pnrLookupResult.status === 'CONFIRMED' || pnrLookupResult.status === 'CANCELLED') && (
+                <Button
+                  onClick={() => handleDownload(pnrLookupResult.pnr)}
+                  variant="outline"
+                  size="sm"
+                  icon={Download}
+                  className="rounded-xl bg-white"
+                >
+                  PDF Ticket
+                </Button>
+              )}
+            </div>
           </div>
         </div>
       )}
 
-      {/* Tabs */}
-      <div className="flex items-center gap-2 border-b border-slate-200 pb-2">
-        {[
-          { id: 'ALL', label: 'All Trips' },
-          { id: 'UPCOMING', label: 'Upcoming Trips' },
-          { id: 'CANCELLED', label: 'Cancelled Trips' },
-        ].map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            onClick={() => setActiveTab(tab.id)}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
-              activeTab === tab.id
-                ? 'bg-blue-600 text-white shadow-xs'
-                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-            }`}
-          >
-            {tab.label}
-          </button>
-        ))}
+      {/* Tabs + Trip Filter Bar */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-200 pb-3">
+        <div role="tablist" aria-label="Trip categories" className="flex flex-wrap items-center gap-2">
+          {[
+            { id: 'ALL', label: 'All', count: counts.allCount },
+            { id: 'UPCOMING', label: 'Upcoming', count: counts.upcomingCount },
+            { id: 'COMPLETED', label: 'Completed', count: counts.completedCount },
+            { id: 'PENDING', label: 'Pending', count: counts.pendingCount },
+            { id: 'CANCELLED', label: 'Cancelled', count: counts.cancelledCount },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === tab.id}
+              onClick={() => handleTabChange(tab.id)}
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all inline-flex items-center gap-1.5 ${
+                activeTab === tab.id
+                  ? 'bg-blue-600 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+              }`}
+            >
+              <span>{tab.label}</span>
+              <span className={`text-[10px] px-1.5 py-0.5 rounded-full ${
+                activeTab === tab.id ? 'bg-blue-500 text-white' : 'bg-slate-200 text-slate-700'
+              }`}>
+                {tab.count}
+              </span>
+            </button>
+          ))}
+        </div>
+
+        <form onSubmit={handleFilterSubmit} className="flex items-center gap-2">
+          <input
+            type="text"
+            value={tripQuery}
+            onChange={(e) => setTripQuery(e.target.value)}
+            placeholder="Filter by PNR, train, or station..."
+            aria-label="Filter trips"
+            className="px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 w-56"
+          />
+          <Button type="submit" variant="outline" size="sm" className="rounded-xl">
+            Filter
+          </Button>
+          {appliedQuery && (
+            <button
+              type="button"
+              onClick={() => {
+                setTripQuery('');
+                setAppliedQuery('');
+                setPage(0);
+              }}
+              className="text-xs font-semibold text-slate-400 hover:text-slate-700 px-1"
+            >
+              Reset
+            </button>
+          )}
+        </form>
       </div>
 
       {/* Bookings List */}
@@ -322,17 +442,18 @@ export const MyBookingsPage = () => {
           <div className="p-12 text-center bg-white rounded-3xl border border-slate-200">
             <p className="text-sm font-semibold text-slate-500 animate-pulse">Loading trips history...</p>
           </div>
-        ) : filteredBookings.length === 0 ? (
+        ) : bookings.length === 0 ? (
           <EmptyState
             title="No Bookings Found"
-            description="You have no train bookings under this tab. Ready to plan your next journey?"
+            description="You have no train bookings under this filter. Ready to plan your next journey?"
             actionLabel="Search Trains"
             onAction={() => navigate('/')}
           />
         ) : (
-          filteredBookings.map((b) => {
+          bookings.map((b) => {
             const isConfirmed = b.status === 'CONFIRMED';
             const isPending = b.status === 'PENDING';
+            const isCompleted = b.tripCategory === 'COMPLETED';
             const statusVariant = isConfirmed ? 'success' : isPending ? 'warning' : 'danger';
             return (
               <div
@@ -345,14 +466,19 @@ export const MyBookingsPage = () => {
                       <Train className="w-5 h-5" />
                     </div>
                     <div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <h3 className="text-base font-bold text-slate-900">{b.trainName}</h3>
                         <span className="text-xs text-slate-400 font-semibold bg-slate-100 px-2 py-0.5 rounded">
                           #{b.trainNumber}
                         </span>
+                        {b.tripCategory && (
+                          <span className="text-[10px] font-bold uppercase tracking-wider bg-slate-100 text-slate-600 px-2 py-0.5 rounded">
+                            {b.tripCategory}
+                          </span>
+                        )}
                       </div>
                       <span className="text-xs text-slate-500 font-medium">
-                        Class: {b.classCode} ({b.coachType}) • Quota: {b.quotaCode || 'GENERAL'} • PNR: <strong className="font-mono text-slate-800">{b.pnr}</strong>
+                        Class: {b.classCode} ({b.coachType}) • Quota: {b.quotaCode || 'GENERAL'} • PNR: <strong className="font-mono text-slate-800">{b.pnr}</strong> • Ref: <span className="font-mono">{b.supportReference || `RG-SUP-${b.pnr}`}</span>
                       </span>
                     </div>
                   </div>
@@ -368,7 +494,7 @@ export const MyBookingsPage = () => {
                   <div>
                     <span className="text-xl font-black text-slate-900">{b.departureTime}</span>
                     <p className="text-xs font-bold text-slate-800 mt-0.5">{b.fromStationName} ({b.fromStationCode})</p>
-                    <span className="text-[11px] text-slate-400">{b.journeyDate}</span>
+                    <span className="text-[11px] text-slate-400">{b.boardingDate || b.journeyDate}</span>
                   </div>
 
                   <div className="flex flex-col items-center justify-center">
@@ -381,7 +507,7 @@ export const MyBookingsPage = () => {
                   <div className="sm:text-right">
                     <span className="text-xl font-black text-slate-900">{b.arrivalTime}</span>
                     <p className="text-xs font-bold text-slate-800 mt-0.5">{b.toStationName} ({b.toStationCode})</p>
-                    <span className="text-[11px] text-slate-400">{b.journeyDate}</span>
+                    <span className="text-[11px] text-slate-400">{b.arrivalDate || b.boardingDate || b.journeyDate}</span>
                   </div>
                 </div>
 
@@ -452,7 +578,27 @@ export const MyBookingsPage = () => {
                     )}
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      onClick={() => setDetailBooking(b)}
+                      variant="ghost"
+                      size="sm"
+                      icon={Eye}
+                      className="rounded-xl"
+                    >
+                      Details &amp; Timeline
+                    </Button>
+
+                    <Button
+                      onClick={() => handleRebook(b)}
+                      variant="outline"
+                      size="sm"
+                      icon={RotateCcw}
+                      className="rounded-xl"
+                    >
+                      Rebook
+                    </Button>
+
                     {isPending && b.paymentOrder?.orderId && (
                       <Button
                         onClick={() => handleReconcileBooking(b)}
@@ -478,7 +624,7 @@ export const MyBookingsPage = () => {
                       </Button>
                     )}
 
-                    {isConfirmed && (
+                    {isConfirmed && !isCompleted && (
                       <Button
                         onClick={() => openCancelModal(b)}
                         variant="danger"
@@ -496,6 +642,104 @@ export const MyBookingsPage = () => {
           })
         )}
       </div>
+
+      {/* Pagination Bar */}
+      {totalPages > 1 && (
+        <div className="flex items-center justify-between bg-white rounded-2xl border border-slate-200 px-5 py-3 text-xs">
+          <span className="text-slate-500 font-semibold">
+            Showing page {page + 1} of {totalPages} ({totalElements} total trips)
+          </span>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={page <= 0}
+              onClick={() => setPage((p) => Math.max(0, p - 1))}
+              icon={ChevronLeft}
+              className="rounded-xl"
+            >
+              Prev
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={page + 1 >= totalPages}
+              onClick={() => setPage((p) => p + 1)}
+              className="rounded-xl"
+            >
+              <span>Next</span>
+              <ChevronRight className="w-3.5 h-3.5 ml-1" />
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {/* Trip Detail & Timeline Modal */}
+      <Modal
+        isOpen={!!detailBooking}
+        onClose={() => setDetailBooking(null)}
+        title={`Trip Details • PNR ${detailBooking?.pnr || ''}`}
+        subtitle={`Support Reference: ${detailBooking?.supportReference || `RG-SUP-${detailBooking?.pnr || ''}`}`}
+        maxWidth="max-w-2xl"
+      >
+        {detailBooking && (
+          <div className="space-y-5 text-xs">
+            <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 grid grid-cols-2 sm:grid-cols-3 gap-3">
+              <div>
+                <span className="text-slate-400 font-bold block">Train</span>
+                <strong className="text-slate-900">#{detailBooking.trainNumber} {detailBooking.trainName}</strong>
+              </div>
+              <div>
+                <span className="text-slate-400 font-bold block">Route &amp; Dates</span>
+                <strong className="text-slate-900">
+                  {detailBooking.fromStationCode} ({detailBooking.boardingDate}) → {detailBooking.toStationCode} ({detailBooking.arrivalDate})
+                </strong>
+              </div>
+              <div>
+                <span className="text-slate-400 font-bold block">Category / Quota</span>
+                <strong className="text-slate-900">
+                  {detailBooking.tripCategory || detailBooking.status} • {detailBooking.quotaCode || 'GENERAL'}
+                </strong>
+              </div>
+            </div>
+
+            <div>
+              <h4 className="font-bold uppercase tracking-wider text-slate-500 mb-2">Chronological Event &amp; Refund Timeline</h4>
+              {detailBooking.timeline?.length > 0 ? (
+                <div className="space-y-2 border-l-2 border-blue-200 pl-3">
+                  {detailBooking.timeline.map((ev, i) => (
+                    <div key={i} className="bg-white p-2.5 rounded-xl border border-slate-100 flex items-start justify-between gap-2">
+                      <div>
+                        <span className="text-[10px] font-black uppercase text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded mr-2">
+                          {ev.eventType}
+                        </span>
+                        <span className="font-semibold text-slate-800">{ev.summary}</span>
+                      </div>
+                      <span className="text-[10px] text-slate-400 shrink-0 flex items-center gap-1">
+                        <Clock className="w-3 h-3" />
+                        {ev.timestamp ? new Date(ev.timestamp).toLocaleString() : '-'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-slate-400 italic">No audit events recorded for this booking.</p>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <Button type="button" variant="outline" size="sm" onClick={() => handleRebook(detailBooking)} icon={RotateCcw}>
+                Rebook Same Route
+              </Button>
+              <Button type="button" variant="primary" size="sm" onClick={() => setDetailBooking(null)}>
+                Close
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
 
       {/* Cancel Ticket Confirmation Modal */}
       <Modal
@@ -571,7 +815,9 @@ export const MyBookingsPage = () => {
                             />
                             <span className="font-bold text-slate-800">{p.name}</span>
                           </div>
-                          <span className="font-mono text-slate-500">{p.coachNumber}-{p.seatNumber}</span>
+                          <span className="font-mono text-slate-500">
+                            {p.coachNumber && p.seatNumber ? `${p.coachNumber}-${p.seatNumber}` : (p.queueLabel || 'QUEUE')}
+                          </span>
                         </label>
                       );
                     })}

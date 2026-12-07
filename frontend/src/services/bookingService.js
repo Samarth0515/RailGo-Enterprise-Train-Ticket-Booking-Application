@@ -51,6 +51,21 @@ export const bookingService = {
     return res.data;
   },
 
+  async getMyBookingsPaged({ tab = 'ALL', q = '', page = 0, size = 6 } = {}, options = {}) {
+    const params = { tab, page, size };
+    if (q && q.trim()) params.q = q.trim();
+    const res = await api.get('/bookings/my-bookings/paged', {
+      params,
+      signal: options.signal,
+    });
+    return res.data;
+  },
+
+  async verifyTicketToken(token) {
+    const res = await api.get(`/tickets/verify/${encodeURIComponent(token)}`);
+    return res.data;
+  },
+
   async cancelBooking(pnr, payload = null, idempotencyKey = null) {
     const headers = idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {};
     const res = await api.post(`/bookings/${encodeURIComponent(pnr)}/cancel`, payload || {}, { headers });

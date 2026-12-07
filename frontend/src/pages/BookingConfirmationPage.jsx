@@ -114,7 +114,12 @@ export const BookingConfirmationPage = () => {
       <div className="max-w-md mx-auto py-20 text-center space-y-4">
         <h3 className="text-lg font-bold text-slate-900">Booking Record Not Found</h3>
         <p className="text-xs text-slate-500">We could not retrieve details for PNR: {pnr}</p>
-        <Link to="/"><Button variant="primary">Return Home</Button></Link>
+        <Link
+          to="/"
+          className="inline-flex items-center justify-center font-medium rounded-xl transition-all duration-150 bg-blue-600 hover:bg-blue-700 text-white shadow-sm text-sm px-4 py-2.5"
+        >
+          Return Home
+        </Link>
       </div>
     );
   }
@@ -189,7 +194,7 @@ export const BookingConfirmationPage = () => {
       {/* Ticket Slip Card */}
       <div className="bg-white rounded-3xl border border-slate-200/90 shadow-elevated overflow-hidden">
         {/* PNR Ribbon */}
-        <div className="bg-linear-to-r from-blue-700 to-indigo-700 text-white p-6 flex flex-wrap items-center justify-between gap-4">
+        <div className="bg-gradient-to-r from-blue-700 to-indigo-700 text-white p-6 flex flex-wrap items-center justify-between gap-4">
           <div>
             <span className="text-xs uppercase tracking-widest text-blue-200 font-bold block">
               Passenger Name Record (PNR)
@@ -227,7 +232,10 @@ export const BookingConfirmationPage = () => {
             </div>
             <div className="text-right">
               <span className="text-xs font-bold text-slate-400 uppercase">Date of Journey</span>
-              <p className="text-sm font-bold text-slate-800">{booking.journeyDate}</p>
+              <p className="text-sm font-bold text-slate-800">{booking.boardingDate || booking.journeyDate}</p>
+              <span className="text-[11px] font-mono text-slate-400 block">
+                Support Ref: {booking.supportReference || `RG-SUP-${booking.pnr}`}
+              </span>
             </div>
           </div>
 
@@ -339,6 +347,9 @@ export const BookingConfirmationPage = () => {
               </span>
               <strong className="text-slate-900 text-sm ml-1.5">₹{Math.round(booking.totalAmount)}</strong>
               <span className="text-slate-400 ml-2">(Policy {booking.farePolicyVersion || '2026.1'})</span>
+              <span className="block text-[10px] text-amber-700 font-semibold mt-1">
+                Demo Reservation Slip — Not an official government railway ticket.
+              </span>
             </div>
             {(booking.paymentOrder || booking.payment) && (
               <span className="text-slate-400">
@@ -379,11 +390,12 @@ export const BookingConfirmationPage = () => {
             )}
           </div>
 
-          <Link to="/my-bookings" className="w-full sm:w-auto">
-            <Button variant="ghost" size="md" className="rounded-xl w-full sm:w-auto">
-              <span>View in My Trips</span>
-              <ArrowRight className="w-4 h-4 ml-1.5" />
-            </Button>
+          <Link
+            to="/my-bookings"
+            className="inline-flex items-center justify-center font-medium rounded-xl transition-all duration-150 text-slate-600 hover:text-slate-900 hover:bg-slate-100 text-sm px-4 py-2.5 w-full sm:w-auto"
+          >
+            <span>View in My Trips</span>
+            <ArrowRight className="w-4 h-4 ml-1.5" />
           </Link>
         </div>
       </div>

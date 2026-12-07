@@ -59,6 +59,7 @@ public class AuthDto {
         private String email;
         private String mobile;
         private String role;
+        private Boolean emailVerified;
     }
 
     @Data
@@ -68,5 +69,37 @@ public class AuthDto {
     public static class RefreshTokenRequest {
         @NotBlank(message = "Refresh token is required")
         private String refreshToken;
+    }
+
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    @Builder
+    public static class ForgotPasswordRequest {
+        @NotBlank(message = "Email is required")
+        @Email(message = "Invalid email format")
+        private String email;
+    }
+
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    @Builder
+    public static class ResetPasswordRequest {
+        @NotBlank(message = "Reset token is required")
+        private String token;
+
+        @NotBlank(message = "New password is required")
+        @Size(min = 6, max = 128, message = "New password must be between 6 and 128 characters")
+        private String newPassword;
+    }
+
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    @Builder
+    public static class VerifyEmailRequest {
+        @NotBlank(message = "Verification token is required")
+        private String token;
     }
 }

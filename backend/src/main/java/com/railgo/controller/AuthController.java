@@ -95,6 +95,61 @@ public class AuthController {
         return ResponseEntity.noContent().build();
     }
 
+    @PostMapping("/logout-all")
+    @Operation(summary = "Revoke all active refresh sessions and invalidate access tokens globally")
+    public ResponseEntity<Void> logoutAll(
+            @AuthenticationPrincipal CustomUserDetails userDetails,
+            HttpServletResponse response) {
+        if (userDetails == null) {
+            return ResponseEntity.status(401).build();
+        }
+        authService.logoutAll(userDetails.getId());
+        clearRefreshCookie(response);
+        return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping("/forgot-password")
+    @Operation(summary = "Issue a hashed single-use password reset token without user enumeration")
+    public ResponseEntity<Map<String, String>> forgotPassword(
+            @Valid @RequestBody AuthDto.ForgotPasswordRequest request) {
+        authService.requestPasswordReset(request.getEmail());
+        return ResponseEntity.ok(Map.of(
+                "message", "If an account matches that email address, password reset instructions have been issued."
+        ));
+    }
+
+    @PostMapping("/reset-password")
+    @Operation(summary = "Reset password using a single-use hashed token and revoke all sessions")
+    public ResponseEntity<Map<String, String>> resetPassword(
+            @Valid @RequestBody AuthDto.ResetPasswordRequest request) {
+        authService.resetPassword(request.getToken(), request.getNewPassword());
+        return ResponseEntity.ok(Map.of("message", "Password has been reset successfully. Please sign in again."));
+    }
+
+    @PostMapping("/request-email-verification")
+    @Operation(summary = "Issue a single-use email verification token for the signed-in account")
+    public ResponseEntity<Map<String, Object>> requestEmailVerification(
+            @AuthenticationPrincipal CustomUserDetails userDetails) {
+        if (userDetails == null) {
+            return ResponseEntity.status(401).build();
+        }
+        boolean issued = authService.requestEmailVerification(userDetails.getId());
+        return ResponseEntity.ok(Map.of(
+                "issued", issued,
+                "message", issued
+                        ? "Verification instructions issued."
+                        : "Your email address is already verified."
+        ));
+    }
+
+    @PostMapping("/verify-email")
+    @Operation(summary = "Consume single-use email verification token and mark email as verified")
+    public ResponseEntity<Map<String, String>> verifyEmail(
+            @Valid @RequestBody AuthDto.VerifyEmailRequest request) {
+        authService.verifyEmail(request.getToken());
+        return ResponseEntity.ok(Map.of("message", "Email address verified successfully."));
+    }
+
     @GetMapping("/me")
     @Operation(summary = "Get current authenticated user info")
     public ResponseEntity<AuthDto.AuthResponse> getCurrentUser(@AuthenticationPrincipal CustomUserDetails userDetails) {

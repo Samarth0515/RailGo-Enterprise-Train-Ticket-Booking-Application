@@ -93,6 +93,17 @@ public class BookingController {
         return ResponseEntity.ok(bookingService.getUserBookings(userDetails.getId()));
     }
 
+    @GetMapping("/my-bookings/paged")
+    @Operation(summary = "Get paginated and categorized bookings with trip counts for the authenticated user")
+    public ResponseEntity<BookingDto.TripPageResponse> getMyBookingsPaged(
+            @RequestParam(defaultValue = "ALL") String tab,
+            @RequestParam(required = false) String q,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "10") int size,
+            @AuthenticationPrincipal CustomUserDetails userDetails) {
+        return ResponseEntity.ok(bookingService.getUserBookingsPaged(userDetails.getId(), tab, q, page, size));
+    }
+
     @GetMapping("/{pnr}/cancel-preview")
     @Operation(summary = "Preview authoritative server-side cancellation eligibility, cutoff, fee, and refund amount")
     public ResponseEntity<BookingDto.CancellationPreviewResponse> previewCancellation(

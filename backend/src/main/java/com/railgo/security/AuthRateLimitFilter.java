@@ -24,8 +24,12 @@ public class AuthRateLimitFilter extends OncePerRequestFilter {
     private static final Set<String> RATE_LIMITED_PATHS = Set.of(
             "/api/auth/login",
             "/api/auth/register",
-            "/api/auth/refresh"
+            "/api/auth/refresh",
+            "/api/auth/forgot-password",
+            "/api/auth/reset-password",
+            "/api/auth/verify-email"
     );
+    private static final String TICKET_VERIFY_PREFIX = "/api/tickets/verify/";
 
     private final boolean enabled;
     private final int maxRequests;
@@ -43,10 +47,17 @@ public class AuthRateLimitFilter extends OncePerRequestFilter {
 
     @Override
     protected boolean shouldNotFilter(@NonNull HttpServletRequest request) {
-        if (!enabled || !"POST".equalsIgnoreCase(request.getMethod())) {
+        if (!enabled) {
             return true;
         }
-        return !RATE_LIMITED_PATHS.contains(request.getRequestURI());
+        String uri = request.getRequestURI();
+        if ("GET".equalsIgnoreCase(request.getMethod()) && uri.startsWith(TICKET_VERIFY_PREFIX)) {
+            return false;
+        }
+        if (!"POST".equalsIgnoreCase(request.getMethod())) {
+            return true;
+        }
+        return !RATE_LIMITED_PATHS.contains(uri);
     }
 
     @Override
@@ -54,7 +65,10 @@ public class AuthRateLimitFilter extends OncePerRequestFilter {
             @NonNull HttpServletRequest request,
             @NonNull HttpServletResponse response,
             @NonNull FilterChain filterChain) throws ServletException, IOException {
-        String key = resolveClientIp(request) + ":" + request.getRequestURI();
+        String bucketPath = request.getRequestURI().startsWith(TICKET_VERIFY_PREFIX)
+                ? TICKET_VERIFY_PREFIX
+                : request.getRequestURI();
+        String key = resolveClientIp(request) + ":" + bucketPath;
         long now = Instant.now().toEpochMilli();
 
         Deque<Long> timestamps = buckets.computeIfAbsent(key, k -> new ArrayDeque<>());

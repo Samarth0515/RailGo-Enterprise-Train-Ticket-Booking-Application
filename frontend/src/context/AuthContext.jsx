@@ -85,6 +85,11 @@ export const AuthProvider = ({ children }) => {
     await authService.logout();
   };
 
+  const logoutAll = async () => {
+    setUser(null);
+    await authService.logoutAll();
+  };
+
   const isAdmin = user?.role === 'ROLE_ADMIN';
   const isAuthenticated = !!user;
 
@@ -98,6 +103,7 @@ export const AuthProvider = ({ children }) => {
         login,
         register,
         logout,
+        logoutAll,
         setUser,
       }}
     >
