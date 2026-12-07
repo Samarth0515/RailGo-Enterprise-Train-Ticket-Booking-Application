@@ -36,4 +36,7 @@ public interface PaymentOrderRepository extends JpaRepository<PaymentOrder, Long
             @Param("status") PaymentOrderStatus status,
             @Param("fromInst") Instant fromInst,
             @Param("toInst") Instant toInst);
+
+    @Query("SELECT po.booking.trainSchedule.id FROM PaymentOrder po WHERE po.providerOrderId = :providerOrderId")
+    Optional<Long> findScheduleIdByProviderOrderId(@Param("providerOrderId") String providerOrderId);
 }
